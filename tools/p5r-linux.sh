@@ -17,6 +17,13 @@ export NX_GPU="${NX_GPU:-integrated}"
 export NX_MEM_LIMIT_GB="${NX_MEM_LIMIT_GB:-4}"
 
 case "${1:-}" in
+    launcher|--launcher|--gui|gui)
+        shift
+        exec python3 "$ROOT/tools/p5r-launcher.py" "$@"
+        ;;
+    --direct)
+        shift
+        ;;
     balanced)
         export NX_HANDHELD=1
         export NX_RESOLUTION=1280x720
