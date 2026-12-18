@@ -746,8 +746,8 @@ void game::renderer_start() {
     if (started.exchange(true)) return;
     log("p5r perf build: %s (65K linear-probing dedup_upload, flat g_seen_slots + 64KB page churn filter, idle condition_variable movie pump)",
         kPerfBuildTag);
-#if defined(__ANDROID__)
-    // Universal Android defaults:
+#if defined(__ANDROID__) || defined(__linux__)
+    // Universal Android/Linux defaults:
     // - Anisotropic filtering cap defaults in nvn_sampler.cpp (1x on Mali, 2x on Adreno/others unless overridden by NX_MAX_ANISO).
     // - Enable per-image deferred clears (PROGRESO 77) so P5R's depth-only clears and dual
     //   shadow-map clears fold into VK_ATTACHMENT_LOAD_OP_CLEAR instead of 12,000+ standalone

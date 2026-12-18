@@ -596,7 +596,7 @@ int async_pipelines_mode() {
             if (e[0] == '1') return 1;
             if (e[0] == '2') return 2;
         }
-#if defined(__ANDROID__)
+#if defined(__ANDROID__) || defined(__linux__)
         return 2;
 #else
         return 0;

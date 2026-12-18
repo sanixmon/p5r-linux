@@ -35,6 +35,9 @@
 #if defined(__ANDROID__)
 #include <media/NdkMediaCodec.h>
 #include <media/NdkMediaFormat.h>
+#elif defined(NX_HAVE_LIBVPX)
+#include <vpx/vp8dx.h>
+#include <vpx/vpx_decoder.h>
 #endif
 
 #include <nx/runtime.h>
@@ -179,6 +182,15 @@ struct Decoder {
     uint32_t plane_off[3] = {}, plane_col[3] = {}, plane_row[3] = {};
     bool eos_sent = false;   // the game's end of stream went to the codec
     bool codec_eos = false;  // the end-of-stream picture came out
+#elif defined(NX_HAVE_LIBVPX)
+    vpx_codec_ctx_t vpx{};
+    bool vpx_open = false;
+    struct DecodedFrame {
+        int64_t pts = 0;
+        uint32_t flags = 0;
+        std::vector<uint8_t> nv12;  // empty => black/EOS marker
+    };
+    std::deque<DecodedFrame> pending_frames;
 #endif
 
     // CriVpdSwitch puts its UV texture right after width x height bytes of Y, whatever offsets we report: rows of
@@ -211,6 +223,8 @@ struct Decoder {
 #if defined(__ANDROID__)
         to_codec.clear();
         eos_sent = codec_eos = false;
+#elif defined(NX_HAVE_LIBVPX)
+        pending_frames.clear();
 #endif
     }
 };
@@ -474,6 +488,163 @@ AMediaCodec* make_codec(Decoder& d) {
     }
     return c;
 }
+#elif defined(NX_HAVE_LIBVPX)
+void vpx_close(Decoder& d) {
+    if (d.vpx_open) {
+        vpx_codec_destroy(&d.vpx);
+        d.vpx_open = false;
+    }
+}
+
+bool vpx_init(Decoder& d) {
+    vpx_close(d);
+    if (d.width <= 0 || d.height <= 0) return false;
+    vpx_codec_dec_cfg_t cfg{};
+    cfg.threads = 4;
+    cfg.w = uint32_t(d.width);
+    cfg.h = uint32_t(d.height);
+    vpx_codec_err_t err = vpx_codec_dec_init(&d.vpx, vpx_codec_vp9_dx(), &cfg, 0);
+    if (err != VPX_CODEC_OK) {
+        log("movie: libvpx VP9 init failed (%s): black frames", vpx_codec_err_to_string(err));
+        return false;
+    }
+    d.vpx_open = true;
+    log("movie: libvpx VP9 decoder ready (%dx%d, %u threads)", d.width, d.height, cfg.threads);
+    return true;
+}
+
+void vpx_img_to_nv12(const Decoder& d, const vpx_image_t* img, std::vector<uint8_t>& out) {
+    const int32_t w = d.width, h = d.height;
+    const size_t y_bytes = size_t(w) * size_t(h);
+    const size_t total = y_bytes * 3 / 2;
+    out.resize(total);
+    diag::movie_frame_alloc(out.size(), out.capacity());
+    const int32_t copy_w = std::min<int32_t>(w, int32_t(img->d_w));
+    const int32_t copy_h = std::min<int32_t>(h, int32_t(img->d_h));
+    if (copy_w < w || copy_h < h) {
+        std::memset(out.data(), 16, y_bytes);
+        std::memset(out.data() + y_bytes, 128, total - y_bytes);
+    }
+    const bool highbd = (img->fmt & VPX_IMG_FMT_HIGHBITDEPTH) != 0;
+    const int shift = highbd ? std::max(0, int(img->bit_depth) - 8) : 0;
+    const int u_plane_idx = (img->fmt & VPX_IMG_FMT_UV_FLIP) ? VPX_PLANE_V : VPX_PLANE_U;
+    const int v_plane_idx = (u_plane_idx == VPX_PLANE_U) ? VPX_PLANE_V : VPX_PLANE_U;
+
+    // Luma (Y)
+    if (!highbd) {
+        const uint8_t* src_y = img->planes[VPX_PLANE_Y];
+        const int stride_y = img->stride[VPX_PLANE_Y];
+        for (int32_t r = 0; r < copy_h; r++)
+            std::memcpy(out.data() + size_t(r) * size_t(w), src_y + size_t(r) * size_t(stride_y), size_t(copy_w));
+    } else {
+        const uint8_t* src_y = img->planes[VPX_PLANE_Y];
+        const int stride_y = img->stride[VPX_PLANE_Y];
+        for (int32_t r = 0; r < copy_h; r++) {
+            const auto* row = reinterpret_cast<const uint16_t*>(src_y + size_t(r) * size_t(stride_y));
+            uint8_t* dst = out.data() + size_t(r) * size_t(w);
+            for (int32_t x = 0; x < copy_w; x++) dst[x] = uint8_t(row[x] >> shift);
+        }
+    }
+
+    // Chroma (interleaved UV for NV12)
+    uint8_t* uv = out.data() + y_bytes;
+    const int32_t ch_w = copy_w / 2;
+    const int32_t ch_h = copy_h / 2;
+    const uint8_t* src_u = img->planes[u_plane_idx];
+    const uint8_t* src_v = img->planes[v_plane_idx];
+    const int stride_u = img->stride[u_plane_idx];
+    const int stride_v = img->stride[v_plane_idx];
+    if (!highbd) {
+        for (int32_t r = 0; r < ch_h; r++) {
+            const uint8_t* u_row = src_u + size_t(r) * size_t(stride_u);
+            const uint8_t* v_row = src_v + size_t(r) * size_t(stride_v);
+            uint8_t* dst = uv + size_t(r) * size_t(w);
+            for (int32_t x = 0; x < ch_w; x++) {
+                dst[2 * x] = u_row[x];
+                dst[2 * x + 1] = v_row[x];
+            }
+        }
+    } else {
+        for (int32_t r = 0; r < ch_h; r++) {
+            const auto* u_row = reinterpret_cast<const uint16_t*>(src_u + size_t(r) * size_t(stride_u));
+            const auto* v_row = reinterpret_cast<const uint16_t*>(src_v + size_t(r) * size_t(stride_v));
+            uint8_t* dst = uv + size_t(r) * size_t(w);
+            for (int32_t x = 0; x < ch_w; x++) {
+                dst[2 * x] = uint8_t(u_row[x] >> shift);
+                dst[2 * x + 1] = uint8_t(v_row[x] >> shift);
+            }
+        }
+    }
+}
+
+bool vpx_flush_pending(Decoder& d) {
+    bool any = false;
+    while (!d.pending_frames.empty()) {
+        int slot = d.free_slot();
+        if (slot < 0) break;
+        auto& f = d.pending_frames.front();
+        d.outputs[slot] = {f.pts, f.flags, true};
+        d.frames[slot] = std::move(f.nv12);
+        d.pending_frames.pop_front();
+        d.ready.push_back(slot);
+        any = true;
+    }
+    return any;
+}
+
+bool vpx_decode_packet(Decoder& d, const uint8_t* src, size_t n, int64_t pts, uint32_t flags) {
+    if (!d.vpx_open) return false;
+    const uint64_t t0 = plat::monotonic_ns();
+    auto drain_frames = [&](bool mark_eos) -> bool {
+        bool got_any = false;
+        vpx_codec_iter_t iter = nullptr;
+        while (const vpx_image_t* img = vpx_codec_get_frame(&d.vpx, &iter)) {
+            const uint64_t ct0 = plat::monotonic_ns();
+            const int64_t fpts = img->user_priv ? static_cast<int64_t>(reinterpret_cast<intptr_t>(img->user_priv)) - 1 : pts;
+            std::vector<uint8_t> nv12;
+            vpx_img_to_nv12(d, img, nv12);
+            const uint64_t ct1 = plat::monotonic_ns();
+            d.win.convert_ns += ct1 - ct0;
+            diag::movie_convert(ct1 - ct0, ct1);
+            d.win.decoded++;
+            d.decoded++;
+            d.pending_frames.push_back({fpts, 0u, std::move(nv12)});
+            got_any = true;
+        }
+        if (mark_eos) {
+            if (!d.pending_frames.empty())
+                d.pending_frames.back().flags |= kEndOfStream;
+            else
+                d.pending_frames.push_back({pts, kEndOfStream, {}});
+            got_any = true;
+        }
+        return got_any;
+    };
+
+    if (n > 0) {
+        vpx_codec_err_t err = vpx_codec_decode(&d.vpx, src, static_cast<unsigned int>(n),
+                                               reinterpret_cast<void*>(static_cast<intptr_t>(pts + 1)), 0);
+        if (err != VPX_CODEC_OK) {
+            static uint64_t err_count = 0;
+            if (++err_count <= 8)
+                log("movie: libvpx decode error (%s, %zu bytes, pts %lld)", vpx_codec_err_to_string(err), n,
+                    (long long)pts);
+        }
+        drain_frames(false);
+    }
+    if (flags & kEndOfStream) {
+        vpx_codec_decode(&d.vpx, nullptr, 0, nullptr, 0);
+        drain_frames(true);
+    }
+    const bool ready_now = vpx_flush_pending(d);
+    const uint64_t t1 = plat::monotonic_ns();
+    d.win.send_wait_ns += t1 - t0;
+    diag::movie_send_wait(t1 - t0, t1);
+    d.win.sent++;
+    d.last_sent_ns = t1;
+    d.last_sent_pts = pts;
+    return ready_now;
+}
 #endif
 
 }  // namespace
@@ -522,6 +693,8 @@ void DecoderDtor(CPU& c) {
     if (it == g_decoders.end()) return;
 #if defined(__ANDROID__)
     if (it->second->codec) AMediaCodec_delete(it->second->codec);
+#elif defined(NX_HAVE_LIBVPX)
+    vpx_close(*it->second);
 #endif
     g_decoders.erase(it);
 }
@@ -549,6 +722,8 @@ void DecoderConfigure(CPU& c) {
                         uint64_t(d->rows()));
 #if defined(__ANDROID__)
     if (!d->codec && d->width > 0 && d->height > 0) d->codec = make_codec(*d);
+#elif defined(NX_HAVE_LIBVPX)
+    if (!d->vpx_open && d->width > 0 && d->height > 0) vpx_init(*d);
 #endif
     c.x[0] = 0;
 }
@@ -693,6 +868,8 @@ void DecoderStart(CPU& c) {
                 AMediaCodec_delete(d->codec);
                 d->codec = nullptr;
             }
+#elif defined(NX_HAVE_LIBVPX)
+            if (!d->vpx_open && d->width > 0 && d->height > 0) vpx_init(*d);
 #endif
             g_pump_cv.notify_all();
         }
@@ -711,6 +888,8 @@ void DecoderStop(CPU& c) {
             (unsigned long long)d->frames_out, (unsigned long long)d->decoded);
 #if defined(__ANDROID__)
         if (d->codec && d->started) AMediaCodec_stop(d->codec);
+#elif defined(NX_HAVE_LIBVPX)
+        vpx_close(*d);
 #endif
         d->started = false;
         d->reset_queues();
@@ -725,6 +904,8 @@ void DecoderFlush(CPU& c) {
         if (Decoder* d = decoder(c.x[0])) {
 #if defined(__ANDROID__)
             if (d->codec && d->started) AMediaCodec_flush(d->codec);
+#elif defined(NX_HAVE_LIBVPX)
+            if (d->vpx_open) vpx_init(*d);
 #endif
             d->reset_queues();
             d->format_sent = false;
@@ -795,6 +976,14 @@ void DecoderSendInputBufferForDecode(CPU& c) {
             d->last_sent_ns = plat::monotonic_ns(), d->starve_logged = false, d->last_sent_pts = pts;
             g_pump_cv.notify_all();
         } else
+#elif defined(NX_HAVE_LIBVPX)
+        if (d->vpx_open) {
+            const size_t off = size_t(std::max<int64_t>(0, int64_t(c.x[2])));
+            const size_t avail = d->inputs[index].size() - std::min(d->inputs[index].size(), off);
+            const size_t n = std::min<size_t>(size_t(std::max<int64_t>(0, int64_t(c.x[3]))), avail);
+            const uint8_t* src = d->inputs[index].data() + std::min(d->inputs[index].size(), off);
+            output = vpx_decode_packet(*d, src, n, pts, flags);
+        } else
 #endif
             d->emit(pts, flags & kEndOfStream);
         d->free_inputs.push_back(index);
@@ -812,6 +1001,8 @@ void DecoderAcquireOutputBufferIndex(CPU& c) {
     Decoder* d = decoder(c.x[0]);
 #if defined(__ANDROID__)
     if (d && d->ready.empty()) pump(*d, 0);
+#elif defined(NX_HAVE_LIBVPX)
+    if (d && d->ready.empty()) vpx_flush_pending(*d);
 #endif
     if (d && d->ready.empty()) d->win.empty_acquires++;
     if (!d || d->ready.empty()) return void(c.x[0] = kTryAgain);
@@ -914,6 +1105,8 @@ void DecoderReleaseOutputBufferIndex(CPU& c) {
                     output_event = d->events[kOutputAvailable];
                     break;
                 }
+#elif defined(NX_HAVE_LIBVPX)
+            if (vpx_flush_pending(*d)) output_event = d->events[kOutputAvailable];
 #endif
         }
     }

@@ -366,6 +366,7 @@ void read_pad(PadState& p) {
 // ---- audio: SDL3 stream, s16 stereo 48 kHz, fed from the queue of submitted buffers ----------------------------
 
 namespace {
+constexpr uint64_t kAudioBytesPerSec = 48000ull * 4ull;  // s16 stereo 48 kHz
 struct Pending {
     const uint8_t* data;
     size_t size, pos;
@@ -375,25 +376,62 @@ AudioDone g_done = nullptr;
 SDL_AudioStream* g_stream = nullptr;
 std::mutex g_audio;
 std::deque<Pending> g_pending;
+size_t g_pending_bytes = 0;
+std::deque<uint8_t> g_delay_ring;
+std::atomic<uint32_t> g_audio_delay_ms{0};
+std::atomic<uint64_t> g_audio_hw_latency_ns{10'000'000ull};
 
 void SDLCALL audio_cb(void*, SDL_AudioStream* s, int additional, int) {
     uint8_t buf[4096];
+    uint8_t in_buf[4096];
     while (additional > 0) {
         int n = std::min<int>(additional, sizeof buf);
+        n &= ~3;  // align to stereo s16 frame (4 bytes)
+        if (n <= 0) break;
+        const size_t target_delay = size_t(g_audio_delay_ms.load(std::memory_order_relaxed)) * (kAudioBytesPerSec / 1000ull);
         int filled = 0;
         std::vector<void*> finished;
         {
             std::lock_guard lk(g_audio);
-            while (filled < n && !g_pending.empty()) {
-                Pending& p = g_pending.front();
-                size_t take = std::min(size_t(n - filled), p.size - p.pos);
-                std::memcpy(buf + filled, p.data + p.pos, take);
-                filled += int(take);
-                p.pos += take;
-                if (p.pos == p.size) {
-                    finished.push_back(p.ctx);
-                    g_pending.pop_front();
+            auto pull_pending = [&](uint8_t* dst, int want) -> int {
+                int got = 0;
+                while (got < want && !g_pending.empty()) {
+                    Pending& p = g_pending.front();
+                    size_t take = std::min(size_t(want - got), p.size - p.pos);
+                    std::memcpy(dst + got, p.data + p.pos, take);
+                    got += int(take);
+                    p.pos += take;
+                    g_pending_bytes -= take;
+                    if (p.pos == p.size) {
+                        finished.push_back(p.ctx);
+                        g_pending.pop_front();
+                    }
                 }
+                return got;
+            };
+
+            if (target_delay == 0 && g_delay_ring.empty()) {
+                filled = pull_pending(buf, n);
+            } else {
+                int pulled = pull_pending(in_buf, n);
+                if (pulled < n) std::memset(in_buf + pulled, 0, size_t(n - pulled));
+                g_delay_ring.insert(g_delay_ring.end(), in_buf, in_buf + n);
+
+                // Smoothly converge ring size toward target_delay + n (capped at 500 ms).
+                const size_t want_total = target_delay + size_t(n);
+                if (g_delay_ring.size() < want_total) {
+                    const size_t pad = (want_total - g_delay_ring.size()) & ~size_t(3);
+                    g_delay_ring.insert(g_delay_ring.begin(), pad, 0);
+                } else if (g_delay_ring.size() > want_total + 384) {
+                    const size_t excess = std::min<size_t>((g_delay_ring.size() - want_total) & ~size_t(3), 768);
+                    g_delay_ring.erase(g_delay_ring.begin(), g_delay_ring.begin() + ptrdiff_t(excess));
+                }
+                const size_t take = std::min<size_t>(size_t(n), g_delay_ring.size());
+                for (size_t i = 0; i < take; i++) {
+                    buf[i] = g_delay_ring.front();
+                    g_delay_ring.pop_front();
+                }
+                filled = int(take);
             }
         }
         if (filled < n) std::memset(buf + filled, 0, size_t(n - filled));  // underrun: silence
@@ -414,6 +452,15 @@ bool audio_open(AudioDone done) {
         log("audio: %s", SDL_GetError());
         return false;
     }
+    SDL_AudioSpec dev_spec{};
+    int dev_frames = 0;
+    if (SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(g_stream), &dev_spec, &dev_frames) &&
+        dev_frames > 0 && dev_spec.freq > 0) {
+        uint64_t hw_ns = uint64_t(dev_frames) * 1'000'000'000ull / uint64_t(dev_spec.freq);
+        g_audio_hw_latency_ns.store(hw_ns, std::memory_order_relaxed);
+        log("audio: SDL3 playback ready (%d Hz, %d sample frames, ~%.1f ms hw period)", dev_spec.freq, dev_frames,
+            double(hw_ns) / 1e6);
+    }
     SDL_ResumeAudioStreamDevice(g_stream);
     return true;
 }
@@ -422,11 +469,26 @@ bool audio_submit(const void* data, size_t bytes, void* ctx) {
     if (!g_stream) return false;
     std::lock_guard lk(g_audio);
     g_pending.push_back({static_cast<const uint8_t*>(data), bytes, 0, ctx});
+    g_pending_bytes += bytes;
     return true;
 }
 
-void audio_set_delay_ms(uint32_t) {}
-uint64_t audio_latency_ns() { return 0; }
+void audio_set_delay_ms(uint32_t ms) {
+    g_audio_delay_ms.store(std::min<uint32_t>(ms, 400u), std::memory_order_relaxed);
+}
+
+uint64_t audio_latency_ns() {
+    if (!g_stream) return 0;
+    uint64_t queued_bytes = 0;
+    {
+        std::lock_guard lk(g_audio);
+        queued_bytes = g_pending_bytes + g_delay_ring.size();
+    }
+    int sdl_queued = SDL_GetAudioStreamQueued(g_stream);
+    if (sdl_queued > 0) queued_bytes += uint64_t(sdl_queued);
+    return g_audio_hw_latency_ns.load(std::memory_order_relaxed) +
+           (queued_bytes * 1'000'000'000ull) / kAudioBytesPerSec;
+}
 
 uint32_t audio_queued() {
     std::lock_guard lk(g_audio);

@@ -300,7 +300,7 @@ bool make_pipeline(VkFormat format) {
 bool present_pass_wanted() {
     static const bool on = [] {
         const char* e = std::getenv("NX_PRESENT_PASS");
-#if defined(__ANDROID__)
+#if defined(__ANDROID__) || defined(__linux__)
         return !e || e[0] != '0';
 #else
         return (e && e[0] == '1') || fsr_on();  // FSR is a pass of this one
