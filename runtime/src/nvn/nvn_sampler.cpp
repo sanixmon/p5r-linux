@@ -10,6 +10,9 @@
 #include <sys/auxv.h>
 #endif
 #define USE_ARM_CRC32 1
+#elif defined(__x86_64__) && defined(__SSE4_2__)
+#include <nmmintrin.h>
+#define USE_X86_CRC32 1
 #endif
 
 #include "nvn_pipeline.h"
@@ -88,6 +91,11 @@ VkSampler sampler_for(const SamplerInfo& s, bool shadow, bool biased) {
         float def = is_mali() ? 1.0f : 2.0f;
 #else
         float def = 16.0f;
+        if (!e && vk_physical()) {
+            VkPhysicalDeviceProperties props{};
+            p_vkGetPhysicalDeviceProperties(vk_physical(), &props);
+            if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) def = 4.0f;
+        }
 #endif
         return std::clamp(e ? float(std::atof(e)) : def, 1.0f, 16.0f);
     }();
@@ -133,6 +141,23 @@ static uint64_t hash_memory_crc32(const uint8_t* p, uint64_t size) {
     const uint32_t hi = c2 ^ c3;
     return (uint64_t(hi) << 32) | lo;
 }
+#elif defined(USE_X86_CRC32)
+static uint64_t hash_memory_crc32(const uint8_t* p, uint64_t size) {
+    uint64_t c0 = 0xFFFFFFFFull, c1 = 0xFFFFFFFFull, c2 = 0xFFFFFFFFull, c3 = 0xFFFFFFFFull;
+    const uint64_t n = size / 32;
+    const uint64_t* w = reinterpret_cast<const uint64_t*>(p);
+    for (uint64_t k = 0; k < n; k++) {
+        c0 = _mm_crc32_u64(c0, w[4 * k + 0]);
+        c1 = _mm_crc32_u64(c1, w[4 * k + 1]);
+        c2 = _mm_crc32_u64(c2, w[4 * k + 2]);
+        c3 = _mm_crc32_u64(c3, w[4 * k + 3]);
+    }
+    for (uint64_t k = n * 4; k < size / 8; k++) c0 = _mm_crc32_u64(c0, w[k]);
+    for (uint64_t k = (size & ~7ull); k < size; k++) c0 = _mm_crc32_u8(uint32_t(c0), p[k]);
+    const uint32_t lo = uint32_t(c0 ^ c1);
+    const uint32_t hi = uint32_t(c2 ^ c3);
+    return (uint64_t(hi) << 32) | lo;
+}
 #endif
 
 uint64_t hash_memory(const uint8_t* p, uint64_t size) {
@@ -143,6 +168,8 @@ uint64_t hash_memory(const uint8_t* p, uint64_t size) {
 #else
     return hash_memory_crc32(p, size);
 #endif
+#elif defined(USE_X86_CRC32)
+    return hash_memory_crc32(p, size);
 #endif
     uint64_t h[4] = {0x9E3779B97F4A7C15ull, 1, 2, 3}, n = size / 32;
     const uint64_t* w = reinterpret_cast<const uint64_t*>(p);

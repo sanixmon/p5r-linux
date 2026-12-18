@@ -23,18 +23,26 @@ case "${1:-}" in
         export NX_HUD_1080=1
         export NX_FSR=1
         export NX_MALI_LOW_SHADOWS=1
+        export NX_MAX_ANISO=4
         export NX_FPS_CAP=30
         shift
         ;;
-    docked|1080p)
+    docked|1080p|high)
         export NX_HANDHELD=0
         export NX_RESOLUTION=1920x1080
+        export NX_HUD_1080=0
         export NX_MALI_LOW_SHADOWS=0
+        export NX_MAX_ANISO=8
         shift
         ;;
     60fps)
+        export NX_HANDHELD=1
+        export NX_RESOLUTION=1280x720
+        export NX_HUD_1080=0
+        export NX_FSR=1
+        export NX_MALI_LOW_SHADOWS=1
+        export NX_MAX_ANISO=4
         export NX_FPS_CAP=60
-        export NX_P5R_FPS=60
         export NX_GOVERNOR=1
         shift
         ;;
@@ -45,10 +53,13 @@ case "${1:-}" in
     light|perf|performance)
         export NX_HANDHELD=1
         export NX_RESOLUTION=1280x720
+        export NX_HUD_1080=0
         export NX_FPS_CAP=30
         export NX_NO_CROWD=1
         export NX_DISABLE_BLOOM=1
         export NX_MALI_LOW_SHADOWS=1
+        export NX_MAX_ANISO=2
+        export NX_LOD_BIAS=0.5
         export NX_P5R_DIST_CULL=1
         export NX_P5R_DIST_SCALE=0.65
         shift

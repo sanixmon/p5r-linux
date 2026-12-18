@@ -160,17 +160,24 @@ void write_default_config(const std::string& path) {
         << "fsr = 1\n"
         << "fsr_sharp = 0.2\n"
         << "# Render 1080p sharp HUD/text over 720p 3D scene\n"
-        << "hud_1080 = 0\n"
+        << "hud_1080 = 1\n"
         << "# Hor+ ultrawide (0 = off, 1 = match window aspect, or 21:9)\n"
         << "ultrawide = 0\n"
         << "# On-screen FPS counter (live toggle: F3)\n"
         << "show_fps = 0\n\n"
         << "[graphics]\n"
-        << "# Frame rate cap: 30 (default) or 60 (experimental)\n"
+        << "# Quick preset: custom, balanced (UHD 620), performance, high (1080p), 60fps (adaptive)\n"
+        << "# Explicit keys below override preset values; CLI env vars override everything.\n"
+        << "preset = balanced\n"
+        << "# Frame rate cap: 30 (default) or 60 (adaptive 30-60 fps)\n"
         << "fps_cap = 30\n"
         << "shadows = 1\n"
         << "# Half-resolution shadows (1 = faster on integrated GPU, 0 = original)\n"
         << "low_shadows = 1\n"
+        << "# Anisotropic filtering cap (1..16; 4 recommended on Intel UHD 620)\n"
+        << "max_aniso = 4\n"
+        << "# 3D texture mip LOD bias (0 = sharp, 0.5..1.0 = lower bandwidth)\n"
+        << "lod_bias = 0\n"
         << "disable_bloom = 0\n"
         << "no_crowd = 0\n"
         << "dist_cull = 0\n"
@@ -203,6 +210,7 @@ void load_config_ini() {
     };
 
     int loaded = 0;
+    std::string preset_name;
     std::string line;
     while (std::getline(in, line)) {
         std::string t = trim_ws(line);
@@ -213,7 +221,9 @@ void load_config_ini() {
         std::string val = trim_ws(t.substr(eq + 1));
         if (key.empty()) continue;
 
-        if (key == "resolution") {
+        if (key == "preset") {
+            preset_name = to_lower_ascii(val);
+        } else if (key == "resolution") {
             std::string v = to_lower_ascii(val);
             if (v == "1080p" || v == "1080" || v == "1920x1080") {
                 set_default("NX_HANDHELD", "0");
@@ -250,11 +260,14 @@ void load_config_ini() {
             set_default("NX_SHOW_FPS", val);
         } else if (key == "fps_cap") {
             set_default("NX_FPS_CAP", val);
-            if (val == "60") set_default("NX_P5R_FPS", "60");
         } else if (key == "shadows") {
             set_default("NX_SHADOWS", val);
         } else if (key == "low_shadows") {
             set_default("NX_MALI_LOW_SHADOWS", val);
+        } else if (key == "max_aniso") {
+            set_default("NX_MAX_ANISO", val);
+        } else if (key == "lod_bias") {
+            set_default("NX_LOD_BIAS", val);
         } else if (key == "disable_bloom") {
             set_default("NX_DISABLE_BLOOM", val);
         } else if (key == "no_crowd") {
@@ -284,6 +297,51 @@ void load_config_ini() {
             continue;
         }
         loaded++;
+    }
+
+    // Apply preset fallback defaults for any keys left unset by CLI or explicit config.ini entries.
+    if (preset_name == "balanced") {
+        set_default("NX_HANDHELD", "1");
+        set_default("NX_RESOLUTION", "1280x720");
+        set_default("NX_HUD_1080", "1");
+        set_default("NX_FSR", "1");
+        set_default("NX_SHADOWS", "1");
+        set_default("NX_MALI_LOW_SHADOWS", "1");
+        set_default("NX_MAX_ANISO", "4");
+        set_default("NX_FPS_CAP", "30");
+    } else if (preset_name == "performance" || preset_name == "light") {
+        set_default("NX_HANDHELD", "1");
+        set_default("NX_RESOLUTION", "1280x720");
+        set_default("NX_HUD_1080", "0");
+        set_default("NX_FSR", "1");
+        set_default("NX_SHADOWS", "1");
+        set_default("NX_MALI_LOW_SHADOWS", "1");
+        set_default("NX_DISABLE_BLOOM", "1");
+        set_default("NX_NO_CROWD", "1");
+        set_default("NX_P5R_DIST_CULL", "1");
+        set_default("NX_P5R_DIST_SCALE", "0.65");
+        set_default("NX_MAX_ANISO", "2");
+        set_default("NX_LOD_BIAS", "0.5");
+        set_default("NX_FPS_CAP", "30");
+    } else if (preset_name == "high" || preset_name == "docked" || preset_name == "1080p") {
+        set_default("NX_HANDHELD", "0");
+        set_default("NX_RESOLUTION", "1920x1080");
+        set_default("NX_HUD_1080", "0");
+        set_default("NX_FSR", "0");
+        set_default("NX_SHADOWS", "1");
+        set_default("NX_MALI_LOW_SHADOWS", "0");
+        set_default("NX_MAX_ANISO", "8");
+        set_default("NX_FPS_CAP", "30");
+    } else if (preset_name == "60fps") {
+        set_default("NX_HANDHELD", "1");
+        set_default("NX_RESOLUTION", "1280x720");
+        set_default("NX_HUD_1080", "0");
+        set_default("NX_FSR", "1");
+        set_default("NX_SHADOWS", "1");
+        set_default("NX_MALI_LOW_SHADOWS", "1");
+        set_default("NX_MAX_ANISO", "4");
+        set_default("NX_FPS_CAP", "60");
+        set_default("NX_GOVERNOR", "1");
     }
 
     // Hydrate runtime input settings from effective env values.
