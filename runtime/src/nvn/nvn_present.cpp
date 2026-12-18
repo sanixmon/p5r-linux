@@ -7,6 +7,7 @@
 //   final image has no meaningful alpha.
 // On by default on Android. NX_PRESENT_PASS=1 turns it on elsewhere (checking it on the Mac), =0 off (the blit).
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -297,6 +298,37 @@ bool make_pipeline(VkFormat format) {
 
 }  // namespace
 
+namespace {
+std::atomic<int> g_fps_override{-1};      // -1: read NX_SHOW_FPS, 0: off, 1: on
+std::atomic<int> g_stretch_override{-1};  // -1: read NX_STRETCH, 0: letterbox, 1: stretch
+}  // namespace
+
+bool present_fps_enabled() {
+    int v = g_fps_override.load(std::memory_order_relaxed);
+    if (v >= 0) return v != 0;
+    const char* e = std::getenv("NX_SHOW_FPS");
+    return e && e[0] == '1';
+}
+
+bool present_toggle_fps() {
+    bool next = !present_fps_enabled();
+    g_fps_override.store(next ? 1 : 0, std::memory_order_relaxed);
+    return next;
+}
+
+bool present_stretch_enabled() {
+    int v = g_stretch_override.load(std::memory_order_relaxed);
+    if (v >= 0) return v != 0;
+    const char* e = std::getenv("NX_STRETCH");
+    return e && (e[0] == '1' || std::strcmp(e, "true") == 0);
+}
+
+bool present_toggle_stretch() {
+    bool next = !present_stretch_enabled();
+    g_stretch_override.store(next ? 1 : 0, std::memory_order_relaxed);
+    return next;
+}
+
 bool present_pass_wanted() {
     static const bool on = [] {
         const char* e = std::getenv("NX_PRESENT_PASS");
@@ -374,9 +406,7 @@ bool present_pass_record(VkCommandBuffer cb, GpuImage& src, const int32_t* crop,
     bool sideways = r == 1 || r == 3;
     float tw = float(sideways ? g.extent.height : g.extent.width), th = float(sideways ? g.extent.width : g.extent.height);
     float bw = 1.0f, bh = 1.0f;
-    const char* stretch_env = std::getenv("NX_STRETCH");
-    bool stretch = stretch_env && (stretch_env[0] == '1' || std::strcmp(stretch_env, "true") == 0);
-    if (stretch) {
+    if (present_stretch_enabled()) {
         p.box[0] = 0.0f, p.box[1] = 0.0f, p.box[2] = 1.0f, p.box[3] = 1.0f;
     } else {
         float scale = std::min(tw / cw, th / ch);
@@ -386,12 +416,8 @@ bool present_pass_record(VkCommandBuffer cb, GpuImage& src, const int32_t* crop,
     // The touch controls (platform_android_input.cpp), in upright uv; none elsewhere.
     plat::OverlayShape shapes[kOverlayMax];
     size_t count = plat::touch_overlay(shapes, kOverlayMax);
-    // NX_SHOW_FPS=1 (the launcher's FPS counter, off by default): presents over the last second, top left.
-    static const bool show_fps = [] {
-        const char* e = std::getenv("NX_SHOW_FPS");
-        return e && e[0] == '1';
-    }();
-    if (show_fps && count < kOverlayMax) {
+    // NX_SHOW_FPS=1 (or live F3 toggle on Linux): presents over the last second, top left.
+    if (present_fps_enabled() && count < kOverlayMax) {
         static uint64_t t0 = plat::monotonic_ns(), frames = 0;
         static uint32_t fps = 0;
         uint64_t now = plat::monotonic_ns();

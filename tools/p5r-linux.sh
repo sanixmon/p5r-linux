@@ -11,30 +11,46 @@ if [ -f "$HOME/Games/ROMs/Switch/keys/title.keys" ]; then
     export NX_TITLE_KEYS="${NX_TITLE_KEYS:-$HOME/Games/ROMs/Switch/keys/title.keys}"
 fi
 
-# Sensible defaults for Intel UHD 620 (ThinkPad T480); override via env or presets
-export NX_HANDHELD="${NX_HANDHELD:-1}"
+# Default GPU & memory guard; display/graphics/input settings come from private/p5r/config.ini
+# unless overridden explicitly via CLI preset or NX_* environment variables.
 export NX_GPU="${NX_GPU:-integrated}"
-export NX_FPS_CAP="${NX_FPS_CAP:-30}"
 export NX_MEM_LIMIT_GB="${NX_MEM_LIMIT_GB:-4}"
 
 case "${1:-}" in
-    docked)
+    balanced)
+        export NX_HANDHELD=1
+        export NX_RESOLUTION=1280x720
+        export NX_HUD_1080=1
+        export NX_FSR=1
+        export NX_MALI_LOW_SHADOWS=1
+        export NX_FPS_CAP=30
+        shift
+        ;;
+    docked|1080p)
         export NX_HANDHELD=0
+        export NX_RESOLUTION=1920x1080
+        export NX_MALI_LOW_SHADOWS=0
         shift
         ;;
     60fps)
         export NX_FPS_CAP=60
+        export NX_P5R_FPS=60
+        export NX_GOVERNOR=1
         shift
         ;;
     ultrawide)
         export NX_ULTRAWIDE=1
         shift
         ;;
-    light)
+    light|perf|performance)
         export NX_HANDHELD=1
+        export NX_RESOLUTION=1280x720
         export NX_FPS_CAP=30
-        export NX_P5R_CROWD_NPCS=0
-        export NX_P5R_POSTFX=0
+        export NX_NO_CROWD=1
+        export NX_DISABLE_BLOOM=1
+        export NX_MALI_LOW_SHADOWS=1
+        export NX_P5R_DIST_CULL=1
+        export NX_P5R_DIST_SCALE=0.65
         shift
         ;;
 esac

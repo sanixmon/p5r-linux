@@ -27,6 +27,7 @@
 #include <cstring>
 #include <deque>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <mutex>
 #include <string>
@@ -47,9 +48,17 @@
 
 namespace nx {
 void boot();
-}
+namespace nvn {
+bool present_toggle_fps();
+bool present_toggle_stretch();
+}  // namespace nvn
+}  // namespace nx
 
 namespace nx::plat {
+
+uint64_t monotonic_ns();
+bool make_dirs(const std::string& path);
+std::string data_root();
 
 namespace {
 
@@ -83,9 +92,215 @@ void run_on_main(std::function<void()> fn) {
 SDL_Window* g_window = nullptr;
 std::atomic<bool> g_minimized{false};
 std::atomic<uint32_t> g_pixel_w{0}, g_pixel_h{0};
+uint64_t g_toast_until_ns = 0;
 
 std::mutex g_pad_lock;
 PadState g_pad;
+
+SDL_Gamepad* g_gamepad = nullptr;
+SDL_JoystickID g_gamepad_id = 0;
+std::atomic<bool> g_gamepad_swap{false};  // false: Nintendo (East=A), true: Xbox/PS (South=A)
+std::atomic<int> g_vibration_pct{100};
+std::atomic<int> g_deadzone{7849};
+std::atomic<float> g_rumble_target{0.0f};
+std::atomic<bool> g_rumble_dirty{false};
+uint64_t g_rumble_last_ns = 0;
+
+std::atomic<bool> g_mouse_camera_enabled{true};
+std::atomic<int> g_mouse_sensitivity{100};
+bool g_mouse_captured = false;
+float g_mouse_dx = 0.0f, g_mouse_dy = 0.0f;
+bool g_audio_muted = false;
+
+void set_title_toast(const std::string& msg) {
+    if (!g_window) return;
+    std::string title = std::string(nx::game::kInfo.title) + " — " + msg;
+    SDL_SetWindowTitle(g_window, title.c_str());
+    g_toast_until_ns = monotonic_ns() + 2'500'000'000ull;
+    nx::log("platform: %s", msg.c_str());
+}
+
+void tick_title_toast() {
+    if (g_toast_until_ns && g_window && monotonic_ns() >= g_toast_until_ns) {
+        SDL_SetWindowTitle(g_window, nx::game::kInfo.title);
+        g_toast_until_ns = 0;
+    }
+}
+
+std::string trim_ws(std::string s) {
+    size_t a = s.find_first_not_of(" \t\r\n");
+    if (a == std::string::npos) return {};
+    size_t b = s.find_last_not_of(" \t\r\n");
+    return s.substr(a, b - a + 1);
+}
+
+std::string to_lower_ascii(std::string s) {
+    for (char& ch : s) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+    return s;
+}
+
+std::string to_upper_ascii(std::string s) {
+    for (char& ch : s) ch = char(std::toupper(static_cast<unsigned char>(ch)));
+    return s;
+}
+
+void write_default_config(const std::string& path) {
+    std::ofstream out(path);
+    if (!out) return;
+    out << "# Persona 5 Royal (p5r-linux) Configuration\n"
+        << "# CLI environment variables (NX_*) always override values in this file.\n"
+        << "# Hotkeys: F3=FPS, F4=Aspect/Stretch, F6=Mute, F8=Xbox/Nintendo Swap, F9=Mouse Camera, F11=Fullscreen\n\n"
+        << "[display]\n"
+        << "# Resolution: 720p (handheld, fastest), 1080p (docked), or WxH\n"
+        << "resolution = 720p\n"
+        << "fullscreen = 0\n"
+        << "# 0 = keep 16:9 aspect (letterbox), 1 = stretch to fill window\n"
+        << "stretch = 0\n"
+        << "# AMD FSR 1.0 upscaling + sharpening (engages when upscaling e.g. 720p -> 1080p)\n"
+        << "fsr = 1\n"
+        << "fsr_sharp = 0.2\n"
+        << "# Render 1080p sharp HUD/text over 720p 3D scene\n"
+        << "hud_1080 = 0\n"
+        << "# Hor+ ultrawide (0 = off, 1 = match window aspect, or 21:9)\n"
+        << "ultrawide = 0\n"
+        << "# On-screen FPS counter (live toggle: F3)\n"
+        << "show_fps = 0\n\n"
+        << "[graphics]\n"
+        << "# Frame rate cap: 30 (default) or 60 (experimental)\n"
+        << "fps_cap = 30\n"
+        << "shadows = 1\n"
+        << "# Half-resolution shadows (1 = faster on integrated GPU, 0 = original)\n"
+        << "low_shadows = 1\n"
+        << "disable_bloom = 0\n"
+        << "no_crowd = 0\n"
+        << "dist_cull = 0\n"
+        << "dist_scale = 0.75\n\n"
+        << "[input]\n"
+        << "# Gamepad face buttons: xbox (South=A, East=B) or nintendo (East=A, South=B). Live toggle: F8\n"
+        << "gamepad_layout = xbox\n"
+        << "# Vibration strength 0..100 (0 = off)\n"
+        << "vibration = 100\n"
+        << "# Analog stick deadzone (0..16000)\n"
+        << "deadzone = 7849\n"
+        << "# Mouse right-stick camera (hold Right Mouse Button, or toggle capture with F9)\n"
+        << "mouse_camera = 1\n"
+        << "mouse_sensitivity = 100\n\n"
+        << "[system]\n"
+        << "# Language: auto, en-US, es, fr, de, it, ja, ko, zh-Hans, zh-Hant\n"
+        << "language = auto\n";
+}
+
+void load_config_ini() {
+    std::string root = data_root();
+    make_dirs(root);
+    std::string path = root + "/config.ini";
+    if (!std::filesystem::exists(path)) write_default_config(path);
+    std::ifstream in(path);
+    if (!in) return;
+
+    auto set_default = [](const char* env_key, const std::string& val) {
+        if (!val.empty()) setenv(env_key, val.c_str(), 0);  // never override explicit CLI env vars
+    };
+
+    int loaded = 0;
+    std::string line;
+    while (std::getline(in, line)) {
+        std::string t = trim_ws(line);
+        if (t.empty() || t[0] == '#' || t[0] == ';' || t[0] == '[') continue;
+        size_t eq = t.find('=');
+        if (eq == std::string::npos) continue;
+        std::string key = to_lower_ascii(trim_ws(t.substr(0, eq)));
+        std::string val = trim_ws(t.substr(eq + 1));
+        if (key.empty()) continue;
+
+        if (key == "resolution") {
+            std::string v = to_lower_ascii(val);
+            if (v == "1080p" || v == "1080" || v == "1920x1080") {
+                set_default("NX_HANDHELD", "0");
+                set_default("NX_RESOLUTION", "1920x1080");
+            } else if (v == "720p" || v == "720" || v == "1280x720") {
+                set_default("NX_HANDHELD", "1");
+                set_default("NX_RESOLUTION", "1280x720");
+            } else if (v == "540p" || v == "540" || v == "960x540") {
+                set_default("NX_HANDHELD", "1");
+                set_default("NX_RESOLUTION", "960x540");
+            } else if (v == "480p" || v == "480") {
+                set_default("NX_HANDHELD", "1");
+                set_default("NX_RESOLUTION", "854x480");
+            } else if (v == "360p" || v == "360") {
+                set_default("NX_HANDHELD", "1");
+                set_default("NX_RESOLUTION", "640x360");
+            } else {
+                set_default("NX_RESOLUTION", val);
+            }
+        } else if (key == "fullscreen") {
+            set_default("NX_FULLSCREEN", val);
+        } else if (key == "stretch") {
+            set_default("NX_STRETCH", val);
+        } else if (key == "fsr") {
+            set_default("NX_FSR", val);
+        } else if (key == "fsr_sharp") {
+            set_default("NX_FSR_SHARP", val);
+        } else if (key == "hud_1080") {
+            set_default("NX_HUD_1080", val);
+        } else if (key == "ultrawide") {
+            if (val != "0" && to_lower_ascii(val) != "off" && to_lower_ascii(val) != "false")
+                set_default("NX_ULTRAWIDE", val);
+        } else if (key == "show_fps") {
+            set_default("NX_SHOW_FPS", val);
+        } else if (key == "fps_cap") {
+            set_default("NX_FPS_CAP", val);
+            if (val == "60") set_default("NX_P5R_FPS", "60");
+        } else if (key == "shadows") {
+            set_default("NX_SHADOWS", val);
+        } else if (key == "low_shadows") {
+            set_default("NX_MALI_LOW_SHADOWS", val);
+        } else if (key == "disable_bloom") {
+            set_default("NX_DISABLE_BLOOM", val);
+        } else if (key == "no_crowd") {
+            set_default("NX_NO_CROWD", val);
+        } else if (key == "dist_cull") {
+            set_default("NX_P5R_DIST_CULL", val);
+        } else if (key == "dist_scale") {
+            set_default("NX_P5R_DIST_SCALE", val);
+        } else if (key == "gamepad_layout") {
+            std::string v = to_lower_ascii(val);
+            bool xbox = (v == "1" || v == "xbox" || v == "pc" || v == "ps" || v == "playstation");
+            set_default("NX_GAMEPAD_LAYOUT", xbox ? "1" : "0");
+        } else if (key == "vibration") {
+            set_default("NX_VIBRATION", val);
+        } else if (key == "deadzone") {
+            set_default("NX_DEADZONE", val);
+        } else if (key == "mouse_camera") {
+            set_default("NX_MOUSE_CAMERA", val);
+        } else if (key == "mouse_sensitivity") {
+            set_default("NX_MOUSE_SENSITIVITY", val);
+        } else if (key == "language") {
+            if (to_lower_ascii(val) != "auto") set_default("NX_LANGUAGE", val);
+        } else if (key.rfind("nx_", 0) == 0) {
+            std::string upper = to_upper_ascii(key);
+            set_default(upper.c_str(), val);
+        } else {
+            continue;
+        }
+        loaded++;
+    }
+
+    // Hydrate runtime input settings from effective env values.
+    if (const char* e = std::getenv("NX_GAMEPAD_LAYOUT"))
+        g_gamepad_swap.store(e[0] == '1' || std::strcmp(e, "xbox") == 0, std::memory_order_relaxed);
+    if (const char* e = std::getenv("NX_VIBRATION"))
+        g_vibration_pct.store(std::clamp(std::atoi(e), 0, 100), std::memory_order_relaxed);
+    if (const char* e = std::getenv("NX_DEADZONE"))
+        g_deadzone.store(std::clamp(std::atoi(e), 0, 16000), std::memory_order_relaxed);
+    if (const char* e = std::getenv("NX_MOUSE_CAMERA"))
+        g_mouse_camera_enabled.store(e[0] != '0', std::memory_order_relaxed);
+    if (const char* e = std::getenv("NX_MOUSE_SENSITIVITY"))
+        g_mouse_sensitivity.store(std::clamp(std::atoi(e), 10, 400), std::memory_order_relaxed);
+
+    nx::log("config: loaded %s (%d entries; layout=%s, vibration=%d%%, mouse_cam=%d)", path.c_str(), loaded,
+            g_gamepad_swap.load() ? "xbox" : "nintendo", g_vibration_pct.load(), int(g_mouse_camera_enabled.load()));
+}
 
 }  // namespace
 
@@ -282,30 +497,75 @@ void window_size(uint32_t& w, uint32_t& h) {
 void screen_size(uint32_t& w, uint32_t& h) { window_size(w, h); }
 float default_render_scale() { return 1.0f; }
 
-// ---- input: first SDL gamepad + keyboard (sampled on the main thread) -----------------------------------------
+// ---- input: SDL3 gamepad (hot-plug, Xbox/Nintendo layout, rumble) + keyboard + mouse camera -------------------
+
+static void open_gamepad(SDL_JoystickID preferred = 0) {
+    if (g_gamepad) return;
+    SDL_JoystickID pick = preferred;
+    if (!pick) {
+        int n = 0;
+        SDL_JoystickID* ids = SDL_GetGamepads(&n);
+        if (ids && n > 0) pick = ids[0];
+        SDL_free(ids);
+    }
+    if (!pick) return;
+    g_gamepad = SDL_OpenGamepad(pick);
+    if (g_gamepad) {
+        g_gamepad_id = pick;
+        const char* name = SDL_GetGamepadName(g_gamepad);
+        nx::log("input: gamepad connected: %s (layout: %s)", name ? name : "unknown",
+                g_gamepad_swap.load(std::memory_order_relaxed) ? "xbox/ps" : "nintendo");
+    }
+}
+
+static void close_gamepad() {
+    if (!g_gamepad) return;
+    SDL_RumbleGamepad(g_gamepad, 0, 0, 0);
+    SDL_CloseGamepad(g_gamepad);
+    g_gamepad = nullptr;
+    g_gamepad_id = 0;
+    nx::log("input: gamepad disconnected");
+}
+
+static void update_gamepad_rumble() {
+    if (!g_gamepad) return;
+    const float s = g_rumble_target.load(std::memory_order_relaxed);
+    const bool dirty = g_rumble_dirty.exchange(false, std::memory_order_relaxed);
+    const uint64_t now = monotonic_ns();
+    // Refresh active rumble every 400 ms so it holds continuously until the game stops it.
+    if (!dirty && !(s > 0.0f && now - g_rumble_last_ns >= 400'000'000ull)) return;
+    const float pct = float(g_vibration_pct.load(std::memory_order_relaxed)) / 100.0f;
+    const float eff = std::clamp(s * pct, 0.0f, 1.0f);
+    const uint16_t low = uint16_t(eff * 65535.0f);
+    const uint16_t high = uint16_t(eff * 65535.0f);
+    SDL_RumbleGamepad(g_gamepad, low, high, eff > 0.0f ? 1000 : 0);
+    g_rumble_last_ns = now;
+}
 
 static void sample_input() {
     PadState p;
-    static SDL_Gamepad* pad = nullptr;
-    if (!pad) {
-        int n = 0;
-        SDL_JoystickID* ids = SDL_GetGamepads(&n);
-        if (ids && n > 0) pad = SDL_OpenGamepad(ids[0]);
-        SDL_free(ids);
+    if (!g_gamepad) open_gamepad();
+    if (g_gamepad && !SDL_GamepadConnected(g_gamepad)) {
+        close_gamepad();
+        open_gamepad();
     }
-    if (pad && !SDL_GamepadConnected(pad)) {
-        SDL_CloseGamepad(pad);
-        pad = nullptr;
-    }
-    if (pad) {
-        // SDL names buttons by position (south/east/...); Nintendo's A is the east button, B the south one.
+    update_gamepad_rumble();
+
+    if (g_gamepad) {
+        const bool swap = g_gamepad_swap.load(std::memory_order_relaxed);
+        const int dz = g_deadzone.load(std::memory_order_relaxed);
+        // Nintendo: East=A, South=B, North=X, West=Y.
+        // Xbox/PS:  South=A, East=B, West=X, North=Y.
+        if (SDL_GetGamepadButton(g_gamepad, swap ? SDL_GAMEPAD_BUTTON_SOUTH : SDL_GAMEPAD_BUTTON_EAST)) p.buttons |= kA;
+        if (SDL_GetGamepadButton(g_gamepad, swap ? SDL_GAMEPAD_BUTTON_EAST : SDL_GAMEPAD_BUTTON_SOUTH)) p.buttons |= kB;
+        if (SDL_GetGamepadButton(g_gamepad, swap ? SDL_GAMEPAD_BUTTON_WEST : SDL_GAMEPAD_BUTTON_NORTH)) p.buttons |= kX;
+        if (SDL_GetGamepadButton(g_gamepad, swap ? SDL_GAMEPAD_BUTTON_NORTH : SDL_GAMEPAD_BUTTON_WEST)) p.buttons |= kY;
+
         struct Map {
             SDL_GamepadButton b;
             uint64_t bit;
         };
         static const Map map[] = {
-            {SDL_GAMEPAD_BUTTON_EAST, kA},           {SDL_GAMEPAD_BUTTON_SOUTH, kB},
-            {SDL_GAMEPAD_BUTTON_NORTH, kX},          {SDL_GAMEPAD_BUTTON_WEST, kY},
             {SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, kL},  {SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, kR},
             {SDL_GAMEPAD_BUTTON_START, kPlus},       {SDL_GAMEPAD_BUTTON_BACK, kMinus},
             {SDL_GAMEPAD_BUTTON_LEFT_STICK, kStickL}, {SDL_GAMEPAD_BUTTON_RIGHT_STICK, kStickR},
@@ -313,12 +573,12 @@ static void sample_input() {
             {SDL_GAMEPAD_BUTTON_DPAD_RIGHT, kRight}, {SDL_GAMEPAD_BUTTON_DPAD_DOWN, kDown},
         };
         for (const Map& m : map)
-            if (SDL_GetGamepadButton(pad, m.b)) p.buttons |= m.bit;
-        if (SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 12000) p.buttons |= kZL;
-        if (SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 12000) p.buttons |= kZR;
+            if (SDL_GetGamepadButton(g_gamepad, m.b)) p.buttons |= m.bit;
+        if (SDL_GetGamepadAxis(g_gamepad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 12000) p.buttons |= kZL;
+        if (SDL_GetGamepadAxis(g_gamepad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 12000) p.buttons |= kZR;
         auto axis = [&](SDL_GamepadAxis a, bool invert) {
-            int v = SDL_GetGamepadAxis(pad, a);
-            if (v > -7849 && v < 7849) return 0;
+            int v = SDL_GetGamepadAxis(g_gamepad, a);
+            if (v > -dz && v < dz) return 0;
             v = std::clamp(v, -kStickMax, kStickMax);
             return invert ? -v : v;
         };
@@ -327,29 +587,73 @@ static void sample_input() {
         p.rx = axis(SDL_GAMEPAD_AXIS_RIGHTX, false);
         p.ry = axis(SDL_GAMEPAD_AXIS_RIGHTY, true);
     }
-    // Keyboard: WASD / arrows move, Space A, Shift B (run), J X, K Y, Q/E L/R, Z/C ZL/ZR, Enter +, Esc -.
+
+    // Keyboard + Mouse Camera:
+    //   WASD: Left Stick | Arrows: D-Pad | [ / ] or Numpad 4/6/8/2 or Mouse (RMB / F9): Right Stick Camera
+    //   Space/F: A | Shift/Backspace: B | J/X: X | K/V: Y | Q/E: L/R | Z/1 & C/3: ZL/ZR
+    //   Enter: + | Esc/Tab: - | LCtrl: L3 | R: R3 (Camera Reset)
     if (g_window && (SDL_GetWindowFlags(g_window) & SDL_WINDOW_INPUT_FOCUS)) {
         const bool* k = SDL_GetKeyboardState(nullptr);
-        if (k[SDL_SCANCODE_A] || k[SDL_SCANCODE_LEFT]) p.lx = -kStickMax, p.buttons |= kLeft;
-        if (k[SDL_SCANCODE_D] || k[SDL_SCANCODE_RIGHT]) p.lx = kStickMax, p.buttons |= kRight;
-        if (k[SDL_SCANCODE_W] || k[SDL_SCANCODE_UP]) p.ly = kStickMax, p.buttons |= kUp;
-        if (k[SDL_SCANCODE_S] || k[SDL_SCANCODE_DOWN]) p.ly = -kStickMax, p.buttons |= kDown;
-        if (k[SDL_SCANCODE_SPACE]) p.buttons |= kA;
-        if (k[SDL_SCANCODE_LSHIFT] || k[SDL_SCANCODE_RSHIFT]) p.buttons |= kB;
-        if (k[SDL_SCANCODE_J]) p.buttons |= kX;
-        if (k[SDL_SCANCODE_K]) p.buttons |= kY;
+        int kb_lx = (k[SDL_SCANCODE_D] ? kStickMax : 0) - (k[SDL_SCANCODE_A] ? kStickMax : 0);
+        int kb_ly = (k[SDL_SCANCODE_W] ? kStickMax : 0) - (k[SDL_SCANCODE_S] ? kStickMax : 0);
+        if (kb_lx) p.lx = kb_lx;
+        if (kb_ly) p.ly = kb_ly;
+
+        if (k[SDL_SCANCODE_LEFT]) p.buttons |= kLeft;
+        if (k[SDL_SCANCODE_RIGHT]) p.buttons |= kRight;
+        if (k[SDL_SCANCODE_UP]) p.buttons |= kUp;
+        if (k[SDL_SCANCODE_DOWN]) p.buttons |= kDown;
+
+        int kb_rx = ((k[SDL_SCANCODE_RIGHTBRACKET] || k[SDL_SCANCODE_KP_6]) ? kStickMax : 0) -
+                    ((k[SDL_SCANCODE_LEFTBRACKET] || k[SDL_SCANCODE_KP_4]) ? kStickMax : 0);
+        int kb_ry = (k[SDL_SCANCODE_KP_8] ? kStickMax : 0) - (k[SDL_SCANCODE_KP_2] ? kStickMax : 0);
+        if (kb_rx) p.rx = kb_rx;
+        if (kb_ry) p.ry = kb_ry;
+
+        if (k[SDL_SCANCODE_SPACE] || k[SDL_SCANCODE_F]) p.buttons |= kA;
+        if (k[SDL_SCANCODE_LSHIFT] || k[SDL_SCANCODE_RSHIFT] || k[SDL_SCANCODE_BACKSPACE]) p.buttons |= kB;
+        if (k[SDL_SCANCODE_J] || k[SDL_SCANCODE_X]) p.buttons |= kX;
+        if (k[SDL_SCANCODE_K] || k[SDL_SCANCODE_V]) p.buttons |= kY;
         if (k[SDL_SCANCODE_Q]) p.buttons |= kL;
         if (k[SDL_SCANCODE_E]) p.buttons |= kR;
-        if (k[SDL_SCANCODE_Z]) p.buttons |= kZL;
-        if (k[SDL_SCANCODE_C]) p.buttons |= kZR;
-        if (k[SDL_SCANCODE_RETURN]) p.buttons |= kPlus;
-        if (k[SDL_SCANCODE_ESCAPE]) p.buttons |= kMinus;
+        if (k[SDL_SCANCODE_Z] || k[SDL_SCANCODE_1]) p.buttons |= kZL;
+        if (k[SDL_SCANCODE_C] || k[SDL_SCANCODE_3]) p.buttons |= kZR;
+        if (k[SDL_SCANCODE_RETURN] && !(k[SDL_SCANCODE_LALT] || k[SDL_SCANCODE_RALT])) p.buttons |= kPlus;
+        if ((k[SDL_SCANCODE_ESCAPE] && !g_mouse_captured) || k[SDL_SCANCODE_TAB]) p.buttons |= kMinus;
+        if (k[SDL_SCANCODE_LCTRL]) p.buttons |= kStickL;
+        if (k[SDL_SCANCODE_R]) p.buttons |= kStickR;
+
+        // Mouse camera look (when captured via F9 or holding Right Mouse Button)
+        if (g_mouse_camera_enabled.load(std::memory_order_relaxed)) {
+            SDL_MouseButtonFlags mb = SDL_GetMouseState(nullptr, nullptr);
+            if (g_mouse_captured) {
+                if (mb & SDL_BUTTON_LMASK) p.buttons |= kA;
+                if (mb & SDL_BUTTON_RMASK) p.buttons |= kB;
+                if (mb & SDL_BUTTON_MMASK) p.buttons |= kStickR;
+            }
+            if (g_mouse_captured || (mb & SDL_BUTTON_RMASK)) {
+                const float gain = 2600.0f * (float(g_mouse_sensitivity.load(std::memory_order_relaxed)) / 100.0f);
+                if (std::abs(g_mouse_dx) > 0.05f)
+                    p.rx = std::clamp(int(g_mouse_dx * gain), -kStickMax, kStickMax);
+                if (std::abs(g_mouse_dy) > 0.05f)
+                    p.ry = std::clamp(int(-g_mouse_dy * gain), -kStickMax, kStickMax);
+            }
+        }
     }
+    // Exponentially decay accumulated mouse velocity so camera stops cleanly when mouse stops.
+    g_mouse_dx *= 0.65f;
+    g_mouse_dy *= 0.65f;
+    if (std::abs(g_mouse_dx) < 0.05f) g_mouse_dx = 0.0f;
+    if (std::abs(g_mouse_dy) < 0.05f) g_mouse_dy = 0.0f;
+
     std::lock_guard lk(g_pad_lock);
     g_pad = p;
 }
 
-void rumble(float) {}  // no vibration here
+void rumble(float strength) {
+    g_rumble_target.store(std::clamp(strength, 0.0f, 1.0f), std::memory_order_relaxed);
+    g_rumble_dirty.store(true, std::memory_order_relaxed);
+}
 
 void read_pad(PadState& p) {
     {
@@ -584,6 +888,7 @@ void game_thread() {
 
 int main() {
     nx::plat::g_main_thread = pthread_self();
+    nx::plat::load_config_ini();
 
     // The crash handler runs on its own stack: a guest stack overflow would leave it none.
     static std::vector<uint8_t> alt(1 << 20);
@@ -629,10 +934,52 @@ int main() {
             case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
                 g_pixel_w = uint32_t(e.window.data1), g_pixel_h = uint32_t(e.window.data2);
                 break;
+            case SDL_EVENT_GAMEPAD_ADDED:
+                open_gamepad(e.gdevice.which);
+                break;
+            case SDL_EVENT_GAMEPAD_REMOVED:
+                if (g_gamepad && e.gdevice.which == g_gamepad_id) {
+                    close_gamepad();
+                    open_gamepad();
+                }
+                break;
+            case SDL_EVENT_MOUSE_MOTION:
+                if (g_mouse_camera_enabled.load(std::memory_order_relaxed) &&
+                    (g_mouse_captured || (e.motion.state & SDL_BUTTON_RMASK))) {
+                    g_mouse_dx = std::clamp(g_mouse_dx + e.motion.xrel, -24.0f, 24.0f);
+                    g_mouse_dy = std::clamp(g_mouse_dy + e.motion.yrel, -24.0f, 24.0f);
+                }
+                break;
             case SDL_EVENT_KEY_DOWN:
+                if (e.key.repeat) break;
                 if ((e.key.scancode == SDL_SCANCODE_F11 ||
-                     (e.key.scancode == SDL_SCANCODE_RETURN && (e.key.mod & SDL_KMOD_ALT))) && g_window)
-                    SDL_SetWindowFullscreen(g_window, !(SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN));
+                     (e.key.scancode == SDL_SCANCODE_RETURN && (e.key.mod & SDL_KMOD_ALT))) && g_window) {
+                    bool next_fs = !(SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN);
+                    SDL_SetWindowFullscreen(g_window, next_fs);
+                    set_title_toast(next_fs ? "Fullscreen: ON" : "Fullscreen: OFF");
+                } else if (e.key.scancode == SDL_SCANCODE_F3) {
+                    bool on = nx::nvn::present_toggle_fps();
+                    set_title_toast(on ? "FPS Counter: ON" : "FPS Counter: OFF");
+                } else if (e.key.scancode == SDL_SCANCODE_F4) {
+                    bool stretch = nx::nvn::present_toggle_stretch();
+                    set_title_toast(stretch ? "Aspect: Stretch" : "Aspect: 16:9 Letterbox");
+                } else if (e.key.scancode == SDL_SCANCODE_F6) {
+                    g_audio_muted = !g_audio_muted;
+                    audio_pause(g_audio_muted);
+                    set_title_toast(g_audio_muted ? "Audio: MUTED" : "Audio: ON");
+                } else if (e.key.scancode == SDL_SCANCODE_F8) {
+                    bool xbox = !g_gamepad_swap.load(std::memory_order_relaxed);
+                    g_gamepad_swap.store(xbox, std::memory_order_relaxed);
+                    set_title_toast(xbox ? "Gamepad Layout: Xbox / PS" : "Gamepad Layout: Nintendo");
+                } else if (e.key.scancode == SDL_SCANCODE_F9 && g_window) {
+                    g_mouse_captured = !g_mouse_captured;
+                    SDL_SetWindowRelativeMouseMode(g_window, g_mouse_captured);
+                    set_title_toast(g_mouse_captured ? "Mouse Camera: CAPTURED (Esc/F9 to release)" : "Mouse Camera: Released");
+                } else if (e.key.scancode == SDL_SCANCODE_ESCAPE && g_mouse_captured && g_window) {
+                    g_mouse_captured = false;
+                    SDL_SetWindowRelativeMouseMode(g_window, false);
+                    set_title_toast("Mouse Camera: Released");
+                }
                 break;
             default:
                 break;
@@ -644,6 +991,7 @@ int main() {
             work.swap(g_main_work);
         }
         for (auto& fn : work) fn();
+        tick_title_toast();
         sample_input();
         SDL_Delay(2);
     }
