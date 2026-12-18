@@ -57,7 +57,10 @@ std::shared_ptr<Service> common_state_getter() {
             return 0u;
         };
         // NX_HANDHELD=1: handheld mode, so the game renders for 1280x720 (a lighter GPU load) instead of docked 1080p.
-        static const bool handheld = std::getenv("NX_HANDHELD") != nullptr;
+        static const bool handheld = [] {
+            const char* e = std::getenv("NX_HANDHELD");
+            return e && e[0] != '\0' && e[0] != '0';
+        }();
         s.cmds[5] = [](IpcCtx& c) { c.push<uint8_t>(handheld ? 0 : 1); return 0u; };   // GetOperationMode
         s.cmds[6] = [](IpcCtx& c) { c.push<uint32_t>(handheld ? 0 : 1); return 0u; };  // GetPerformanceMode
         s.cmds[9] = [](IpcCtx& c) { c.push<uint8_t>(1); return 0u; };   // GetCurrentFocusState: in focus

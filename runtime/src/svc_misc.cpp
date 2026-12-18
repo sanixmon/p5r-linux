@@ -42,8 +42,10 @@ ServiceRegistrar r_lm("lm", [] {
 ServiceRegistrar r_apm("apm", [] {
     return make("apm", [](Service& s) {
         s.cmds[0] = [](IpcCtx& c) { c.push_object(make("ISession")); return 0u; };  // OpenSession
-        s.cmds[1] = [](IpcCtx& c) {  // GetPerformanceMode: boost (docked), normal with NX_HANDHELD (svc_am.cpp)
-            c.push<uint32_t>(std::getenv("NX_HANDHELD") ? 0 : 1);
+        s.cmds[1] = [](IpcCtx& c) {  // GetPerformanceMode: boost (docked), normal with NX_HANDHELD=1 (svc_am.cpp)
+            const char* e = std::getenv("NX_HANDHELD");
+            const bool handheld = e && e[0] != '\0' && e[0] != '0';
+            c.push<uint32_t>(handheld ? 0 : 1);
             return 0u;
         };
     });

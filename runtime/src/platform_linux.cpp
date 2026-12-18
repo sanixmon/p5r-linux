@@ -620,7 +620,13 @@ void load_config_ini() {
     if (const char* e = std::getenv("NX_MOUSE_SENSITIVITY"))
         g_mouse_sensitivity.store(std::clamp(std::atoi(e), 10, 400), std::memory_order_relaxed);
 
-    nx::log("config: loaded %s (%d entries; layout=%s, vibration=%d%%, mouse_cam=%d)", path.c_str(), loaded,
+    if (const char* h = std::getenv("NX_HANDHELD"); h && h[0] == '0') unsetenv("NX_HANDHELD");
+    const bool is_handheld = [] {
+        const char* h = std::getenv("NX_HANDHELD");
+        return h && h[0] != '\0' && h[0] != '0';
+    }();
+    nx::log("config: loaded %s (%d entries; mode=%s, layout=%s, vibration=%d%%, mouse_cam=%d)", path.c_str(), loaded,
+            is_handheld ? "handheld-720p" : "docked-1080p",
             g_gamepad_swap.load() ? "xbox" : "nintendo", g_vibration_pct.load(), int(g_mouse_camera_enabled.load()));
     load_controls_from_config(path, false);
 }
