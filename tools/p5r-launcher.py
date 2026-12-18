@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Persona 5 Royal (p5r-linux) — GTK4/Adwaita Desktop Launcher, Mod Manager & Save Manager."""
+"""Persona 5 Royal (p5r-linux) — GTK4/Adwaita Desktop Launcher, Control Mapper, Mod & Save Manager."""
 
 from __future__ import annotations
 
+import ctypes
 import datetime
 import os
 import shutil
@@ -54,80 +55,131 @@ DEFAULTS: dict[str, str] = {
     "deadzone": "7849",
     "mouse_camera": "1",
     "mouse_sensitivity": "100",
+    "invert_rx": "0",
+    "invert_ry": "0",
+    "swap_sticks": "0",
     "language": "auto",
 }
 
+DEFAULT_KEYBINDS: dict[str, list[str]] = {
+    "a": ["Space", "F"],
+    "b": ["Left Shift", "Backspace"],
+    "x": ["J", "X"],
+    "y": ["K", "V"],
+    "l": ["Q", ""],
+    "r": ["E", ""],
+    "zl": ["Z", "1"],
+    "zr": ["C", "3"],
+    "plus": ["Return", ""],
+    "minus": ["Escape", "Tab"],
+    "stick_l": ["Left Ctrl", ""],
+    "stick_r": ["R", ""],
+    "dpad_up": ["Up", ""],
+    "dpad_down": ["Down", ""],
+    "dpad_left": ["Left", ""],
+    "dpad_right": ["Right", ""],
+    "lstick_up": ["W", ""],
+    "lstick_down": ["S", ""],
+    "lstick_left": ["A", ""],
+    "lstick_right": ["D", ""],
+    "rstick_up": ["Keypad 8", ""],
+    "rstick_down": ["Keypad 2", ""],
+    "rstick_left": ["[", "Keypad 4"],
+    "rstick_right": ["]", "Keypad 6"],
+}
+
+PADBIND_PRESETS: dict[str, dict[str, str]] = {
+    "xbox": {
+        "a": "south", "b": "east", "x": "west", "y": "north",
+        "l": "lb", "r": "rb", "zl": "lt", "zr": "rt",
+        "plus": "start", "minus": "back", "stick_l": "l3", "stick_r": "r3",
+        "dpad_up": "dpup", "dpad_down": "dpdown", "dpad_left": "dpleft", "dpad_right": "dpright",
+    },
+    "nintendo": {
+        "a": "east", "b": "south", "x": "north", "y": "west",
+        "l": "lb", "r": "rb", "zl": "lt", "zr": "rt",
+        "plus": "start", "minus": "back", "stick_l": "l3", "stick_r": "r3",
+        "dpad_up": "dpup", "dpad_down": "dpdown", "dpad_left": "dpleft", "dpad_right": "dpright",
+    },
+}
+
+ACTION_META: list[tuple[str, str, str, bool]] = [
+    # (id, label, p5r_hint, has_gamepad_bind)
+    ("a", "Confirm (A)", "Interact / Attack / Advance Dialogue", True),
+    ("b", "Cancel (B)", "Back / Guard / Dash", True),
+    ("x", "Action X", "Menu / Persona / Skill", True),
+    ("y", "Action Y", "Gun / Rush / Party", True),
+    ("l", "Shoulder L", "Third Eye / Prev Tab", True),
+    ("r", "Shoulder R", "Cover / Sprint / Next Tab", True),
+    ("zl", "Trigger ZL", "Map / Shortcut", True),
+    ("zr", "Trigger ZR", "Assist / Fast Forward", True),
+    ("plus", "Start (+)", "Pause / Menu / Skip Cutscene", True),
+    ("minus", "Select (-)", "Log / Network / Sub-Menu", True),
+    ("stick_l", "Left Stick Click (L3)", "Secondary Action", True),
+    ("stick_r", "Right Stick Click (R3)", "Reset Camera Behind Joker", True),
+    ("dpad_up", "D-Pad Up", "Menu Up / Direct Shortcut", True),
+    ("dpad_down", "D-Pad Down", "Menu Down / Direct Shortcut", True),
+    ("dpad_left", "D-Pad Left", "Menu Left / Prev", True),
+    ("dpad_right", "D-Pad Right", "Menu Right / Next", True),
+    ("lstick_up", "Move Forward (L-Stick Up)", "Walk / Run Up", False),
+    ("lstick_down", "Move Back (L-Stick Down)", "Walk / Run Down", False),
+    ("lstick_left", "Move Left (L-Stick Left)", "Walk / Run Left", False),
+    ("lstick_right", "Move Right (L-Stick Right)", "Walk / Run Right", False),
+    ("rstick_up", "Camera Up (R-Stick Up)", "Tilt Camera Up", False),
+    ("rstick_down", "Camera Down (R-Stick Down)", "Tilt Camera Down", False),
+    ("rstick_left", "Camera Left (R-Stick Left)", "Turn Camera Left", False),
+    ("rstick_right", "Camera Right (R-Stick Right)", "Turn Camera Right", False),
+]
+
+PAD_INPUT_OPTIONS: list[tuple[str, str]] = [
+    ("south", "South (Xbox A / PS ✕)"),
+    ("east", "East (Xbox B / PS ○)"),
+    ("west", "West (Xbox X / PS □)"),
+    ("north", "North (Xbox Y / PS △)"),
+    ("lb", "Left Shoulder (LB / L1)"),
+    ("rb", "Right Shoulder (RB / R1)"),
+    ("lt", "Left Trigger (LT / L2)"),
+    ("rt", "Right Trigger (RT / R2)"),
+    ("start", "Start / Options (+)"),
+    ("back", "Back / Select / Share (-)"),
+    ("guide", "Guide / Home"),
+    ("l3", "Left Stick Click (L3)"),
+    ("r3", "Right Stick Click (R3)"),
+    ("dpup", "D-Pad Up"),
+    ("dpdown", "D-Pad Down"),
+    ("dpleft", "D-Pad Left"),
+    ("dpright", "D-Pad Right"),
+    ("none", "Unbound (None)"),
+]
+PAD_INPUT_LABELS = dict(PAD_INPUT_OPTIONS)
+
 PRESETS: dict[str, dict[str, str]] = {
     "balanced": {
-        "preset": "balanced",
-        "resolution": "720p",
-        "hud_1080": "1",
-        "fsr": "1",
-        "fps_cap": "30",
-        "shadows": "1",
-        "low_shadows": "1",
-        "max_aniso": "4",
-        "lod_bias": "0",
-        "disable_bloom": "0",
-        "no_crowd": "0",
-        "dist_cull": "0",
+        "preset": "balanced", "resolution": "720p", "hud_1080": "1", "fsr": "1",
+        "fps_cap": "30", "shadows": "1", "low_shadows": "1", "max_aniso": "4",
+        "lod_bias": "0", "disable_bloom": "0", "no_crowd": "0", "dist_cull": "0",
     },
     "performance": {
-        "preset": "performance",
-        "resolution": "720p",
-        "hud_1080": "0",
-        "fsr": "1",
-        "fps_cap": "30",
-        "shadows": "1",
-        "low_shadows": "1",
-        "max_aniso": "2",
-        "lod_bias": "0.5",
-        "disable_bloom": "1",
-        "no_crowd": "1",
-        "dist_cull": "1",
-        "dist_scale": "0.65",
+        "preset": "performance", "resolution": "720p", "hud_1080": "0", "fsr": "1",
+        "fps_cap": "30", "shadows": "1", "low_shadows": "1", "max_aniso": "2",
+        "lod_bias": "0.5", "disable_bloom": "1", "no_crowd": "1", "dist_cull": "1", "dist_scale": "0.65",
     },
     "high": {
-        "preset": "high",
-        "resolution": "1080p",
-        "hud_1080": "0",
-        "fsr": "0",
-        "fps_cap": "30",
-        "shadows": "1",
-        "low_shadows": "0",
-        "max_aniso": "8",
-        "lod_bias": "0",
-        "disable_bloom": "0",
-        "no_crowd": "0",
-        "dist_cull": "0",
+        "preset": "high", "resolution": "1080p", "hud_1080": "0", "fsr": "0",
+        "fps_cap": "30", "shadows": "1", "low_shadows": "0", "max_aniso": "8",
+        "lod_bias": "0", "disable_bloom": "0", "no_crowd": "0", "dist_cull": "0",
     },
     "60fps": {
-        "preset": "60fps",
-        "resolution": "720p",
-        "hud_1080": "0",
-        "fsr": "1",
-        "fps_cap": "60",
-        "shadows": "1",
-        "low_shadows": "1",
-        "max_aniso": "4",
-        "lod_bias": "0",
-        "disable_bloom": "0",
-        "no_crowd": "0",
-        "dist_cull": "0",
+        "preset": "60fps", "resolution": "720p", "hud_1080": "0", "fsr": "1",
+        "fps_cap": "60", "shadows": "1", "low_shadows": "1", "max_aniso": "4",
+        "lod_bias": "0", "disable_bloom": "0", "no_crowd": "0", "dist_cull": "0",
     },
 }
 
 LANGUAGES = [
     ("auto", "Automatic (System)"),
-    ("en-US", "English"),
-    ("es", "Español"),
-    ("fr", "Français"),
-    ("de", "Deutsch"),
-    ("it", "Italiano"),
-    ("ja", "日本語"),
-    ("ko", "한국어"),
-    ("zh-Hans", "简体中文"),
-    ("zh-Hant", "繁體中文"),
+    ("en-US", "English"), ("es", "Español"), ("fr", "Français"), ("de", "Deutsch"),
+    ("it", "Italiano"), ("ja", "日本語"), ("ko", "한국어"), ("zh-Hans", "简体中文"), ("zh-Hant", "繁體中文"),
 ]
 
 RESOLUTIONS = [
@@ -147,6 +199,162 @@ ULTRAWIDE_MODES = [
 
 ANISO_VALUES = ["1", "2", "4", "8", "16"]
 LOD_VALUES = ["0", "0.5", "1.0"]
+
+GDK_TO_SDL_NAME: dict[int, str] = {
+    Gdk.KEY_space: "Space",
+    Gdk.KEY_Return: "Return",
+    Gdk.KEY_KP_Enter: "Keypad Enter",
+    Gdk.KEY_Escape: "Escape",
+    Gdk.KEY_BackSpace: "Backspace",
+    Gdk.KEY_Tab: "Tab",
+    Gdk.KEY_ISO_Left_Tab: "Tab",
+    Gdk.KEY_Shift_L: "Left Shift",
+    Gdk.KEY_Shift_R: "Right Shift",
+    Gdk.KEY_Control_L: "Left Ctrl",
+    Gdk.KEY_Control_R: "Right Ctrl",
+    Gdk.KEY_Alt_L: "Left Alt",
+    Gdk.KEY_Alt_R: "Right Alt",
+    Gdk.KEY_Up: "Up",
+    Gdk.KEY_Down: "Down",
+    Gdk.KEY_Left: "Left",
+    Gdk.KEY_Right: "Right",
+    Gdk.KEY_Page_Up: "PageUp",
+    Gdk.KEY_Page_Down: "PageDown",
+    Gdk.KEY_Home: "Home",
+    Gdk.KEY_End: "End",
+    Gdk.KEY_Insert: "Insert",
+    Gdk.KEY_Delete: "Delete",
+    Gdk.KEY_bracketleft: "[",
+    Gdk.KEY_bracketright: "]",
+    Gdk.KEY_minus: "-",
+    Gdk.KEY_equal: "=",
+    Gdk.KEY_comma: ",",
+    Gdk.KEY_period: ".",
+    Gdk.KEY_slash: "/",
+    Gdk.KEY_semicolon: ";",
+    Gdk.KEY_apostrophe: "'",
+    Gdk.KEY_grave: "`",
+    Gdk.KEY_backslash: "\\",
+    Gdk.KEY_KP_0: "Keypad 0", Gdk.KEY_KP_1: "Keypad 1", Gdk.KEY_KP_2: "Keypad 2",
+    Gdk.KEY_KP_3: "Keypad 3", Gdk.KEY_KP_4: "Keypad 4", Gdk.KEY_KP_5: "Keypad 5",
+    Gdk.KEY_KP_6: "Keypad 6", Gdk.KEY_KP_7: "Keypad 7", Gdk.KEY_KP_8: "Keypad 8",
+    Gdk.KEY_KP_9: "Keypad 9",
+    Gdk.KEY_KP_Up: "Keypad 8", Gdk.KEY_KP_Down: "Keypad 2",
+    Gdk.KEY_KP_Left: "Keypad 4", Gdk.KEY_KP_Right: "Keypad 6",
+    Gdk.KEY_KP_Add: "Keypad +", Gdk.KEY_KP_Subtract: "Keypad -",
+    Gdk.KEY_KP_Multiply: "Keypad *", Gdk.KEY_KP_Divide: "Keypad /",
+}
+
+
+def gdk_keyval_to_sdl_name(keyval: int) -> str | None:
+    if keyval in GDK_TO_SDL_NAME:
+        return GDK_TO_SDL_NAME[keyval]
+    if Gdk.KEY_F1 <= keyval <= Gdk.KEY_F12:
+        return f"F{keyval - Gdk.KEY_F1 + 1}"
+    uc = Gdk.keyval_to_unicode(keyval)
+    if uc and 33 <= uc <= 126:
+        ch = chr(uc)
+        if "a" <= ch <= "z":
+            return ch.upper()
+        return ch
+    name = Gdk.keyval_name(keyval)
+    if name and len(name) == 1:
+        return name.upper()
+    return None
+
+
+class SDL3GamepadPoller:
+    """Lightweight ctypes bridge to libSDL3.so.0 for live controller detection & interactive button binding."""
+
+    SDL_INIT_GAMEPAD = 0x00002000
+    # SDL_GamepadButton enum values in SDL3
+    BTN_MAP = [
+        (0, "south"), (1, "east"), (2, "west"), (3, "north"),
+        (4, "back"), (5, "guide"), (6, "start"),
+        (7, "l3"), (8, "r3"), (9, "lb"), (10, "rb"),
+        (11, "dpup"), (12, "dpdown"), (13, "dpleft"), (14, "dpright"),
+    ]
+    AXIS_LT = 4
+    AXIS_RT = 5
+
+    def __init__(self) -> None:
+        self._sdl = None
+        self._pad = None
+        self._pad_id = 0
+        self._pad_name = ""
+        try:
+            sdl = ctypes.CDLL("libSDL3.so.0")
+            sdl.SDL_Init.argtypes = [ctypes.c_uint32]
+            sdl.SDL_Init.restype = ctypes.c_bool
+            sdl.SDL_Quit.argtypes = []
+            sdl.SDL_PumpEvents.argtypes = []
+            sdl.SDL_GetGamepads.argtypes = [ctypes.POINTER(ctypes.c_int)]
+            sdl.SDL_GetGamepads.restype = ctypes.POINTER(ctypes.c_uint32)
+            sdl.SDL_free.argtypes = [ctypes.c_void_p]
+            sdl.SDL_OpenGamepad.argtypes = [ctypes.c_uint32]
+            sdl.SDL_OpenGamepad.restype = ctypes.c_void_p
+            sdl.SDL_CloseGamepad.argtypes = [ctypes.c_void_p]
+            sdl.SDL_GamepadConnected.argtypes = [ctypes.c_void_p]
+            sdl.SDL_GamepadConnected.restype = ctypes.c_bool
+            sdl.SDL_GetGamepadName.argtypes = [ctypes.c_void_p]
+            sdl.SDL_GetGamepadName.restype = ctypes.c_char_p
+            sdl.SDL_GetGamepadButton.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            sdl.SDL_GetGamepadButton.restype = ctypes.c_bool
+            sdl.SDL_GetGamepadAxis.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            sdl.SDL_GetGamepadAxis.restype = ctypes.c_int16
+            if sdl.SDL_Init(self.SDL_INIT_GAMEPAD):
+                self._sdl = sdl
+        except OSError:
+            self._sdl = None
+
+    def refresh(self) -> str:
+        if not self._sdl:
+            return ""
+        self._sdl.SDL_PumpEvents()
+        if self._pad and not self._sdl.SDL_GamepadConnected(self._pad):
+            self._sdl.SDL_CloseGamepad(self._pad)
+            self._pad = None
+            self._pad_id = 0
+            self._pad_name = ""
+        if not self._pad:
+            n = ctypes.c_int(0)
+            ids = self._sdl.SDL_GetGamepads(ctypes.byref(n))
+            if ids and n.value > 0:
+                pid = int(ids[0])
+                pad = self._sdl.SDL_OpenGamepad(pid)
+                if pad:
+                    self._pad = pad
+                    self._pad_id = pid
+                    raw = self._sdl.SDL_GetGamepadName(pad)
+                    self._pad_name = raw.decode("utf-8", errors="replace") if raw else "Gamepad"
+            if ids:
+                self._sdl.SDL_free(ids)
+        return self._pad_name
+
+    def poll_pressed_input(self) -> str | None:
+        if not self._sdl:
+            return None
+        self.refresh()
+        if not self._pad:
+            return None
+        for idx, code in self.BTN_MAP:
+            if self._sdl.SDL_GetGamepadButton(self._pad, idx):
+                return code
+        if self._sdl.SDL_GetGamepadAxis(self._pad, self.AXIS_LT) > 14000:
+            return "lt"
+        if self._sdl.SDL_GetGamepadAxis(self._pad, self.AXIS_RT) > 14000:
+            return "rt"
+        return None
+
+    def close(self) -> None:
+        if not self._sdl:
+            return
+        if self._pad:
+            self._sdl.SDL_CloseGamepad(self._pad)
+            self._pad = None
+        self._sdl.SDL_Quit()
+        self._sdl = None
+
 
 CSS = """
 window, .background {
@@ -168,10 +376,6 @@ headerbar {
     font-weight: 900;
     letter-spacing: 1px;
     color: #ffffff;
-}
-.p5-accent {
-    color: #ff1e2d;
-    font-weight: 800;
 }
 .p5-sub {
     color: #c8b8bc;
@@ -250,34 +454,102 @@ switch:checked {
     font-weight: 700;
     color: #ffccd0;
 }
+.p5-bind-btn {
+    background-color: #231116;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 7px;
+    padding: 4px 10px;
+    min-width: 112px;
+    font-family: monospace;
+    font-weight: 700;
+    font-size: 12px;
+    color: #f4efed;
+}
+.p5-bind-btn:hover {
+    border-color: rgba(230, 0, 18, 0.75);
+    background-color: #32151c;
+}
+.p5-bind-listening {
+    background-color: #e60012;
+    border: 1px solid #ff6b76;
+    color: #ffffff;
+}
+.p5-bind-empty {
+    color: #847076;
+    font-style: italic;
+}
+.p5-capture-bar {
+    background-color: rgba(230, 0, 18, 0.20);
+    border: 1px solid #e60012;
+    border-radius: 10px;
+    padding: 10px 14px;
+}
+.p5-seg-active {
+    background-color: rgba(230, 0, 18, 0.25);
+    border: 1px solid #e60012;
+    color: #ffffff;
+    font-weight: 700;
+}
 """
 
 
-def load_config() -> tuple[dict[str, str], dict[str, str]]:
+def load_config() -> tuple[dict[str, str], dict[str, list[str]], dict[str, str], dict[str, str]]:
     cfg = dict(DEFAULTS)
+    keybinds = {k: list(v) for k, v in DEFAULT_KEYBINDS.items()}
+    padbinds = dict(PADBIND_PRESETS["xbox"])
     extra: dict[str, str] = {}
     if not CONFIG_PATH.exists():
-        return cfg, extra
+        return cfg, keybinds, padbinds, extra
+
+    section = ""
+    raw_padbinds: dict[str, str] = {}
     for raw in CONFIG_PATH.read_text(encoding="utf-8", errors="replace").splitlines():
         line = raw.strip()
-        if not line or line.startswith(("#", ";", "[")) or "=" not in line:
+        if not line or line.startswith(("#", ";")):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            section = line[1:-1].strip().lower()
+            continue
+        if "=" not in line:
             continue
         k, v = line.split("=", 1)
         k = k.strip().lower()
         v = v.strip()
-        if k in cfg:
+        if section == "keybinds":
+            if k in keybinds:
+                if v.lower() in ("", "none", "unbound"):
+                    keybinds[k] = ["", ""]
+                else:
+                    parts = [p.strip() for p in v.split(",") if p.strip() and p.strip().lower() != "none"]
+                    keybinds[k] = [parts[0] if len(parts) > 0 else "", parts[1] if len(parts) > 1 else ""]
+        elif section == "padbinds":
+            if k in padbinds:
+                raw_padbinds[k] = v.lower()
+        elif k in cfg:
             cfg[k] = v
         elif k.startswith("nx_"):
             extra[k] = v
-    return cfg, extra
+
+    # Base padbinds follow gamepad_layout, overridden by any explicit [padbinds]
+    base_layout = "xbox" if cfg["gamepad_layout"].lower() in ("xbox", "1", "pc", "ps", "playstation") else "nintendo"
+    padbinds = dict(PADBIND_PRESETS[base_layout])
+    for k, v in raw_padbinds.items():
+        if v in PAD_INPUT_LABELS:
+            padbinds[k] = v
+    return cfg, keybinds, padbinds, extra
 
 
-def save_config(cfg: dict[str, str], extra: dict[str, str]) -> None:
+def save_config(
+    cfg: dict[str, str],
+    keybinds: dict[str, list[str]],
+    padbinds: dict[str, str],
+    extra: dict[str, str],
+) -> None:
     DATA_ROOT.mkdir(parents=True, exist_ok=True)
     lines = [
         "# Persona 5 Royal (p5r-linux) Configuration",
         "# Managed by p5r-launcher (CLI NX_* env vars always override this file).",
-        "# Hotkeys: F3=FPS, F4=Aspect/Stretch, F6=Mute, F8=Xbox/Nintendo Swap, F9=Mouse Camera, F11=Fullscreen",
+        "# Hotkeys: F3=FPS, F4=Aspect/Stretch, F6=Mute, F7=Reload Controls, F8=Xbox/Nintendo, F9=Mouse Cam, F11=Fullscreen",
         "",
         "[display]",
         f"resolution = {cfg['resolution']}",
@@ -307,10 +579,27 @@ def save_config(cfg: dict[str, str], extra: dict[str, str]) -> None:
         f"deadzone = {cfg['deadzone']}",
         f"mouse_camera = {cfg['mouse_camera']}",
         f"mouse_sensitivity = {cfg['mouse_sensitivity']}",
+        f"invert_rx = {cfg['invert_rx']}",
+        f"invert_ry = {cfg['invert_ry']}",
+        f"swap_sticks = {cfg['swap_sticks']}",
+        "",
+        "[keybinds]",
+    ]
+    for act, _, _, _ in ACTION_META:
+        slots = [s for s in keybinds.get(act, ["", ""]) if s]
+        lines.append(f"{act} = {', '.join(slots) if slots else 'none'}")
+
+    lines.append("")
+    lines.append("[padbinds]")
+    for act, _, _, has_pad in ACTION_META:
+        if has_pad:
+            lines.append(f"{act} = {padbinds.get(act, 'none')}")
+
+    lines.extend([
         "",
         "[system]",
         f"language = {cfg['language']}",
-    ]
+    ])
     if extra:
         lines.append("")
         lines.append("[advanced]")
@@ -383,15 +672,28 @@ def install_mod_zip(zip_path: Path) -> str:
 
 
 class P5RLauncherWindow(Adw.ApplicationWindow):
-    def __init__(self, app: Adw.Application):
+    def __init__(self, app: Adw.Application, initial_tab: str = "play"):
         super().__init__(application=app, title="Persona 5 Royal — Linux Launcher")
-        self.set_default_size(940, 680)
-        self.set_size_request(780, 560)
+        self.set_default_size(960, 700)
+        self.set_size_request(800, 580)
 
-        self.cfg, self.extra = load_config()
+        self.cfg, self.keybinds, self.padbinds, self.extra = load_config()
         self._syncing = False
         self._game_proc: subprocess.Popen | None = None
         self._preset_buttons: dict[str, Gtk.Button] = {}
+        self._kb_buttons: dict[tuple[str, int], Gtk.Button] = {}
+        self._pad_buttons: dict[str, Gtk.Button] = {}
+        self._pad_combos: dict[str, Gtk.DropDown] = {}
+        self._capture_kb: tuple[str, int] | None = None
+        self._capture_pad: str | None = None
+        self._pad_poller = SDL3GamepadPoller()
+        self._pad_wait_release = False
+
+        # Global key capture controller for Keyboard Mapper
+        key_ctrl = Gtk.EventControllerKey()
+        key_ctrl.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        key_ctrl.connect("key-pressed", self._on_capture_key_pressed)
+        self.add_controller(key_ctrl)
 
         self.toast_overlay = Adw.ToastOverlay()
         self.set_content(self.toast_overlay)
@@ -411,6 +713,9 @@ class P5RLauncherWindow(Adw.ApplicationWindow):
         self.stack.add_titled_with_icon(self._build_graphics_page(), "graphics", "Graphics", "video-display-symbolic")
         self.stack.add_titled_with_icon(self._build_controls_page(), "controls", "Controls", "input-gaming-symbolic")
         self.stack.add_titled_with_icon(self._build_mods_saves_page(), "mods", "Mods & Saves", "folder-saved-search-symbolic")
+
+        if initial_tab in ("play", "graphics", "controls", "mods"):
+            self.stack.set_visible_child_name(initial_tab)
 
         self.stack.set_vexpand(True)
         root_box.append(self.stack)
@@ -442,6 +747,17 @@ class P5RLauncherWindow(Adw.ApplicationWindow):
         self._refresh_mods()
         self._refresh_saves()
 
+        # Poll connected gamepad status / capture button presses cleanly
+        self._pad_timer_id = GLib.timeout_add(40, self._tick_gamepad_poller)
+        self.connect("close-request", self._on_close_request)
+
+    def _on_close_request(self, _win) -> bool:
+        if self._pad_timer_id:
+            GLib.source_remove(self._pad_timer_id)
+            self._pad_timer_id = 0
+        self._pad_poller.close()
+        return False
+
     def _toast(self, text: str, timeout: int = 3) -> None:
         t = Adw.Toast(title=text)
         t.set_timeout(timeout)
@@ -451,13 +767,12 @@ class P5RLauncherWindow(Adw.ApplicationWindow):
 
     def _build_play_page(self) -> Gtk.Widget:
         scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
-        clamp = Adw.Clamp(maximum_size=860, margin_top=18, margin_bottom=18, margin_start=18, margin_end=18)
+        clamp = Adw.Clamp(maximum_size=880, margin_top=18, margin_bottom=18, margin_start=18, margin_end=18)
         scroll.set_child(clamp)
 
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
         clamp.set_child(box)
 
-        # Hero Card
         hero = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=18)
         hero.add_css_class("p5-hero")
 
@@ -481,14 +796,12 @@ class P5RLauncherWindow(Adw.ApplicationWindow):
         hero_text.append(title)
         hero_text.append(subtitle)
 
-        # Status pills
         self.status_flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, max_children_per_line=5, column_spacing=8, row_spacing=6)
         self._populate_status_pills()
         hero_text.append(self.status_flow)
         hero.append(hero_text)
         box.append(hero)
 
-        # Presets Section
         preset_hdr = Gtk.Label(label="Performance & Visual Presets", xalign=0)
         preset_hdr.add_css_class("heading")
         box.append(preset_hdr)
@@ -516,7 +829,6 @@ class P5RLauncherWindow(Adw.ApplicationWindow):
             grid.attach(btn, idx % 2, idx // 2, 1, 1)
         box.append(grid)
 
-        # Quick Toggles
         quick_group = Adw.PreferencesGroup(title="Quick Launch Options")
         self.q_fullscreen = Adw.SwitchRow(title="Start Fullscreen", subtitle="Also toggleable live with F11 or Alt+Enter")
         self.q_fullscreen.connect("notify::active", lambda w, _p: self._set_cfg("fullscreen", "1" if w.get_active() else "0", sync_other=True))
@@ -531,7 +843,6 @@ class P5RLauncherWindow(Adw.ApplicationWindow):
         quick_group.add(self.q_fps)
         box.append(quick_group)
 
-        # Hotkeys Cheat Sheet
         hk_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         hk_box.add_css_class("p5-hotkey-box")
         hk_title = Gtk.Label(label="Live Desktop Hotkeys", xalign=0)
@@ -543,6 +854,7 @@ class P5RLauncherWindow(Adw.ApplicationWindow):
             ("F3", "Toggle FPS Counter"),
             ("F4", "Letterbox ↔ Stretch"),
             ("F6", "Mute / Unmute Audio"),
+            ("F7", "Reload Control Mapper Live"),
             ("F8", "Xbox/PS ↔ Nintendo Buttons"),
             ("F9", "Mouse Camera Capture (Esc releases)"),
             ("F11", "Toggle Fullscreen"),
@@ -594,7 +906,6 @@ class P5RLauncherWindow(Adw.ApplicationWindow):
     def _build_graphics_page(self) -> Gtk.Widget:
         page = Adw.PreferencesPage()
 
-        # Display Group
         g_disp = Adw.PreferencesGroup(title="Display &amp; Upscaling")
         page.add(g_disp)
 
@@ -635,7 +946,6 @@ class P5RLauncherWindow(Adw.ApplicationWindow):
         self.w_show_fps.connect("notify::active", lambda w, _p: self._set_cfg("show_fps", "1" if w.get_active() else "0", sync_other=True))
         g_disp.add(self.w_show_fps)
 
-        # Graphics Group
         g_gfx = Adw.PreferencesGroup(title="Graphics &amp; Performance")
         page.add(g_gfx)
 
@@ -680,7 +990,6 @@ class P5RLauncherWindow(Adw.ApplicationWindow):
         self.w_dist_scale.connect("notify::value", lambda w, _p: self._set_cfg("dist_scale", f"{w.get_value():.2f}", mark_custom=True))
         g_gfx.add(self.w_dist_scale)
 
-        # System Group
         g_sys = Adw.PreferencesGroup(title="System &amp; Language")
         page.add(g_sys)
 
@@ -691,17 +1000,183 @@ class P5RLauncherWindow(Adw.ApplicationWindow):
 
         return page
 
-    # ---- Page 3: Controls -------------------------------------------------------------------------
+    # ---- Page 3: Interactive Control Mapper -------------------------------------------------------
 
     def _build_controls_page(self) -> Gtk.Widget:
-        page = Adw.PreferencesPage()
+        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        clamp = Adw.Clamp(maximum_size=880, margin_top=14, margin_bottom=18, margin_start=18, margin_end=18)
+        scroll.set_child(clamp)
 
-        g_pad = Adw.PreferencesGroup(title="Gamepad (SDL3 Hot-Plug &amp; Rumble)")
-        page.add(g_pad)
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        clamp.set_child(root)
 
-        self.w_layout = Adw.ComboRow(title="Face Button Layout", subtitle="Also toggleable live with F8")
+        # Top status & sub-mode switcher bar
+        top_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        self.pad_status_lbl = Gtk.Label(label="No Gamepad Detected (use dropdowns or plug in)", xalign=0)
+        self.pad_status_lbl.add_css_class("p5-pill")
+        top_bar.append(self.pad_status_lbl)
+
+        sp = Gtk.Box()
+        sp.set_hexpand(True)
+        top_bar.append(sp)
+
+        self.btn_mode_kb = Gtk.Button(label="Keyboard Mapper")
+        self.btn_mode_kb.add_css_class("p5-seg-active")
+        self.btn_mode_kb.connect("clicked", lambda _b: self._switch_mapper_view("kb"))
+        self.btn_mode_pad = Gtk.Button(label="Gamepad Mapper")
+        self.btn_mode_pad.connect("clicked", lambda _b: self._switch_mapper_view("pad"))
+        self.btn_mode_tun = Gtk.Button(label="Sticks & Mouse")
+        self.btn_mode_tun.connect("clicked", lambda _b: self._switch_mapper_view("tuning"))
+
+        seg_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        seg_box.append(self.btn_mode_kb)
+        seg_box.append(self.btn_mode_pad)
+        seg_box.append(self.btn_mode_tun)
+        top_bar.append(seg_box)
+        root.append(top_bar)
+
+        # Live Capture Banner (hidden until user clicks a binding button)
+        self.capture_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        self.capture_bar.add_css_class("p5-capture-bar")
+        self.capture_bar.set_visible(False)
+        self.capture_lbl = Gtk.Label(label="Listening...", xalign=0)
+        self.capture_lbl.set_hexpand(True)
+        btn_clear_cap = Gtk.Button(label="Clear Slot")
+        btn_clear_cap.connect("clicked", lambda _b: self._clear_active_capture())
+        btn_cancel_cap = Gtk.Button(label="Cancel (Esc)")
+        btn_cancel_cap.connect("clicked", lambda _b: self._cancel_capture())
+        self.capture_bar.append(self.capture_lbl)
+        self.capture_bar.append(btn_clear_cap)
+        self.capture_bar.append(btn_cancel_cap)
+        root.append(self.capture_bar)
+
+        # Sub-stack for Keyboard Mapper | Gamepad Mapper | Sticks & Mouse Tuning
+        self.mapper_stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE)
+        self.mapper_stack.add_named(self._build_kb_mapper(), "kb")
+        self.mapper_stack.add_named(self._build_pad_mapper(), "pad")
+        self.mapper_stack.add_named(self._build_input_tuning(), "tuning")
+        self.mapper_stack.set_visible_child_name("kb")
+        root.append(self.mapper_stack)
+
+        return scroll
+
+    def _switch_mapper_view(self, name: str) -> None:
+        self._cancel_capture()
+        self.mapper_stack.set_visible_child_name(name)
+        for btn, bid in ((self.btn_mode_kb, "kb"), (self.btn_mode_pad, "pad"), (self.btn_mode_tun, "tuning")):
+            if bid == name:
+                btn.add_css_class("p5-seg-active")
+            else:
+                btn.remove_css_class("p5-seg-active")
+
+    def _build_kb_mapper(self) -> Gtk.Widget:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+
+        hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        info = Gtk.Label(
+            label="Click any Primary or Alt key slot, then press a key. Saves live to config.ini (reloads in-game automatically or via F7).",
+            xalign=0,
+            wrap=True,
+        )
+        info.add_css_class("p5-sub")
+        info.set_hexpand(True)
+        reset_btn = Gtk.Button(label="Reset Keyboard Defaults")
+        reset_btn.connect("clicked", self._on_reset_kb_defaults)
+        hdr.append(info)
+        hdr.append(reset_btn)
+        box.append(hdr)
+
+        groups = [
+            ("Face &amp; Combat Buttons", ["a", "b", "x", "y", "l", "r", "zl", "zr", "plus", "minus", "stick_l", "stick_r"]),
+            ("Left Stick (Movement)", ["lstick_up", "lstick_down", "lstick_left", "lstick_right"]),
+            ("Right Stick (Camera)", ["rstick_up", "rstick_down", "rstick_left", "rstick_right"]),
+            ("D-Pad (Menus &amp; Shortcuts)", ["dpad_up", "dpad_down", "dpad_left", "dpad_right"]),
+        ]
+        meta_by_id = {m[0]: m for m in ACTION_META}
+
+        for gtitle, ids in groups:
+            grp = Adw.PreferencesGroup(title=gtitle)
+            for act in ids:
+                _, label, hint, _ = meta_by_id[act]
+                row = Adw.ActionRow(
+                    title=GLib.markup_escape_text(label),
+                    subtitle=GLib.markup_escape_text(hint),
+                )
+                btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6, valign=Gtk.Align.CENTER)
+                for slot in (0, 1):
+                    b = Gtk.Button()
+                    b.add_css_class("p5-bind-btn")
+                    b.set_tooltip_text("Primary Key" if slot == 0 else "Secondary (Alt) Key")
+                    b.connect("clicked", lambda _btn, a=act, s=slot: self._begin_kb_capture(a, s))
+                    self._kb_buttons[(act, slot)] = b
+                    btns.append(b)
+                row.add_suffix(btns)
+                grp.add(row)
+            box.append(grp)
+
+        return box
+
+    def _build_pad_mapper(self) -> Gtk.Widget:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+
+        hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        info = Gtk.Label(
+            label="Click 'Listen' and press any controller button/trigger, or pick directly from the dropdown.",
+            xalign=0,
+            wrap=True,
+        )
+        info.add_css_class("p5-sub")
+        info.set_hexpand(True)
+        b_xbox = Gtk.Button(label="Xbox / PS Preset")
+        b_xbox.connect("clicked", lambda _b: self._apply_pad_preset("xbox"))
+        b_nin = Gtk.Button(label="Nintendo Preset")
+        b_nin.connect("clicked", lambda _b: self._apply_pad_preset("nintendo"))
+        hdr.append(info)
+        hdr.append(b_xbox)
+        hdr.append(b_nin)
+        box.append(hdr)
+
+        groups = [
+            ("Face &amp; Shoulder Buttons", ["a", "b", "x", "y", "l", "r", "zl", "zr", "plus", "minus", "stick_l", "stick_r"]),
+            ("D-Pad", ["dpad_up", "dpad_down", "dpad_left", "dpad_right"]),
+        ]
+        meta_by_id = {m[0]: m for m in ACTION_META}
+        pad_labels = [lbl for _, lbl in PAD_INPUT_OPTIONS]
+
+        for gtitle, ids in groups:
+            grp = Adw.PreferencesGroup(title=gtitle)
+            for act in ids:
+                _, label, hint, _ = meta_by_id[act]
+                row = Adw.ActionRow(
+                    title=GLib.markup_escape_text(label),
+                    subtitle=GLib.markup_escape_text(hint),
+                )
+                ctl = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6, valign=Gtk.Align.CENTER)
+                dd = Gtk.DropDown.new_from_strings(pad_labels)
+                dd.connect("notify::selected", lambda w, _p, a=act: self._on_pad_dropdown_changed(a, w.get_selected()))
+                self._pad_combos[act] = dd
+
+                listen_btn = Gtk.Button(label="Listen")
+                listen_btn.add_css_class("p5-bind-btn")
+                listen_btn.set_tooltip_text("Click and press a button or trigger on your physical gamepad")
+                listen_btn.connect("clicked", lambda _b, a=act: self._begin_pad_capture(a))
+                self._pad_buttons[act] = listen_btn
+
+                ctl.append(dd)
+                ctl.append(listen_btn)
+                row.add_suffix(ctl)
+                grp.add(row)
+            box.append(grp)
+
+        return box
+
+    def _build_input_tuning(self) -> Gtk.Widget:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+
+        g_pad = Adw.PreferencesGroup(title="Gamepad Sticks &amp; Rumble")
+        self.w_layout = Adw.ComboRow(title="Default Face Button Layout", subtitle="Switching presets updates A/B/X/Y in Gamepad Mapper")
         self.w_layout.set_model(Gtk.StringList.new(["Xbox / PlayStation (South = Confirm A)", "Nintendo Switch (East = Confirm A)"]))
-        self.w_layout.connect("notify::selected", lambda w, _p: self._set_cfg("gamepad_layout", "xbox" if w.get_selected() == 0 else "nintendo"))
+        self.w_layout.connect("notify::selected", lambda w, _p: self._on_layout_combo_changed(w.get_selected()))
         g_pad.add(self.w_layout)
 
         self.w_vib = Adw.SpinRow.new_with_range(0, 100, 5)
@@ -716,9 +1191,20 @@ class P5RLauncherWindow(Adw.ApplicationWindow):
         self.w_dz.connect("notify::value", lambda w, _p: self._set_cfg("deadzone", str(int(w.get_value()))))
         g_pad.add(self.w_dz)
 
-        g_kb = Adw.PreferencesGroup(title="Mouse &amp; Keyboard Camera")
-        page.add(g_kb)
+        self.w_inv_rx = Adw.SwitchRow(title="Invert Camera X (Horizontal)")
+        self.w_inv_rx.connect("notify::active", lambda w, _p: self._set_cfg("invert_rx", "1" if w.get_active() else "0"))
+        g_pad.add(self.w_inv_rx)
 
+        self.w_inv_ry = Adw.SwitchRow(title="Invert Camera Y (Vertical)")
+        self.w_inv_ry.connect("notify::active", lambda w, _p: self._set_cfg("invert_ry", "1" if w.get_active() else "0"))
+        g_pad.add(self.w_inv_ry)
+
+        self.w_swap_sticks = Adw.SwitchRow(title="Swap Left &amp; Right Analog Sticks", subtitle="Southpaw / accessibility mode")
+        self.w_swap_sticks.connect("notify::active", lambda w, _p: self._set_cfg("swap_sticks", "1" if w.get_active() else "0"))
+        g_pad.add(self.w_swap_sticks)
+        box.append(g_pad)
+
+        g_kb = Adw.PreferencesGroup(title="Mouse Camera")
         self.w_mcam = Adw.SwitchRow(title="Mouse Right-Stick Camera", subtitle="Hold Right Mouse Button or press F9 to capture cursor")
         self.w_mcam.connect("notify::active", lambda w, _p: self._set_cfg("mouse_camera", "1" if w.get_active() else "0"))
         g_kb.add(self.w_mcam)
@@ -727,36 +1213,173 @@ class P5RLauncherWindow(Adw.ApplicationWindow):
         self.w_msens.set_title("Mouse Camera Sensitivity (%)")
         self.w_msens.connect("notify::value", lambda w, _p: self._set_cfg("mouse_sensitivity", str(int(w.get_value()))))
         g_kb.add(self.w_msens)
+        box.append(g_kb)
 
-        g_ref = Adw.PreferencesGroup(title="Keyboard Mapping Reference")
-        page.add(g_ref)
-        mappings = [
-            ("Movement / Left Stick", "W A S D"),
-            ("D-Pad (Menus / Shortcuts)", "Arrow Keys"),
-            ("Camera / Right Stick", "Mouse (RMB or F9), [ / ], or Numpad 4/6/8/2"),
-            ("Confirm (A) / Cancel (B)", "Space or F  /  Shift or Backspace"),
-            ("Persona (X) / Gun (Y)", "J or X  /  K or V"),
-            ("L / R / ZL / ZR", "Q / E / Z (or 1) / C (or 3)"),
-            ("Start (+) / Select (-) / L3 / R3", "Enter / Esc or Tab / LCtrl / R (Reset Cam)"),
+        return box
+
+    # ---- Control Mapper Interactive Logic ---------------------------------------------------------
+
+    def _begin_kb_capture(self, act: str, slot: int) -> None:
+        self._cancel_capture()
+        self._capture_kb = (act, slot)
+        btn = self._kb_buttons[(act, slot)]
+        btn.add_css_class("p5-bind-listening")
+        btn.set_label("Press key...")
+        label = next(m[1] for m in ACTION_META if m[0] == act)
+        slot_name = "Primary" if slot == 0 else "Alt"
+        self.capture_lbl.set_label(f"Listening for {label} ({slot_name} Key) — press any key on your keyboard")
+        self.capture_bar.set_visible(True)
+
+    def _begin_pad_capture(self, act: str) -> None:
+        self._cancel_capture()
+        self._capture_pad = act
+        self._pad_wait_release = self._pad_poller.poll_pressed_input() is not None
+        btn = self._pad_buttons[act]
+        btn.add_css_class("p5-bind-listening")
+        btn.set_label("Press button...")
+        label = next(m[1] for m in ACTION_META if m[0] == act)
+        self.capture_lbl.set_label(f"Listening for {label} — press any button or trigger on your gamepad")
+        self.capture_bar.set_visible(True)
+
+    def _cancel_capture(self) -> None:
+        if self._capture_kb is not None:
+            self._kb_buttons[self._capture_kb].remove_css_class("p5-bind-listening")
+            self._capture_kb = None
+        if self._capture_pad is not None:
+            self._pad_buttons[self._capture_pad].remove_css_class("p5-bind-listening")
+            self._capture_pad = None
+        self.capture_bar.set_visible(False)
+        self._refresh_mapper_widgets()
+
+    def _clear_active_capture(self) -> None:
+        if self._capture_kb is not None:
+            act, slot = self._capture_kb
+            self.keybinds[act][slot] = ""
+            save_config(self.cfg, self.keybinds, self.padbinds, self.extra)
+            self._cancel_capture()
+            self._toast("Key slot cleared & saved")
+        elif self._capture_pad is not None:
+            act = self._capture_pad
+            self.padbinds[act] = "none"
+            save_config(self.cfg, self.keybinds, self.padbinds, self.extra)
+            self._cancel_capture()
+            self._toast("Gamepad button unbound & saved")
+
+    def _on_capture_key_pressed(self, _ctrl, keyval: int, _keycode: int, _state: Gdk.ModifierType) -> bool:
+        if self._capture_kb is None and self._capture_pad is None:
+            return False
+        if keyval == Gdk.KEY_Escape:
+            self._cancel_capture()
+            return True
+        if self._capture_kb is None:
+            return False
+        sdl_name = gdk_keyval_to_sdl_name(keyval)
+        if not sdl_name:
+            self._toast("Unsupported key — try another key")
+            return True
+        act, slot = self._capture_kb
+        # Conflict check
+        dups = [
+            m[1] for m in ACTION_META
+            if m[0] != act and sdl_name in self.keybinds.get(m[0], [])
         ]
-        for title, val in mappings:
-            row = Adw.ActionRow(title=title)
-            lbl = Gtk.Label(label=val)
-            lbl.add_css_class("p5-kbd")
-            row.add_suffix(lbl)
-            g_ref.add(row)
+        self.keybinds[act][slot] = sdl_name
+        save_config(self.cfg, self.keybinds, self.padbinds, self.extra)
+        self._cancel_capture()
+        if dups:
+            self._toast(f"Bound '{sdl_name}' (also used by {dups[0]})")
+        else:
+            self._toast(f"Bound '{sdl_name}' & saved")
+        return True
 
-        return page
+    def _tick_gamepad_poller(self) -> bool:
+        name = self._pad_poller.refresh()
+        if name:
+            self.pad_status_lbl.set_label(f"Connected: {name}")
+            self.pad_status_lbl.add_css_class("p5-pill-ok")
+            self.pad_status_lbl.remove_css_class("p5-pill-warn")
+        else:
+            self.pad_status_lbl.set_label("No Gamepad Detected (use dropdowns or plug in)")
+            self.pad_status_lbl.remove_css_class("p5-pill-ok")
+
+        if self._capture_pad is not None:
+            pressed = self._pad_poller.poll_pressed_input()
+            if self._pad_wait_release:
+                if pressed is None:
+                    self._pad_wait_release = False
+            elif pressed is not None:
+                act = self._capture_pad
+                dups = [m[1] for m in ACTION_META if m[3] and m[0] != act and self.padbinds.get(m[0]) == pressed]
+                self.padbinds[act] = pressed
+                save_config(self.cfg, self.keybinds, self.padbinds, self.extra)
+                self._cancel_capture()
+                nice = PAD_INPUT_LABELS.get(pressed, pressed)
+                if dups:
+                    self._toast(f"Bound '{nice}' (also used by {dups[0]})")
+                else:
+                    self._toast(f"Bound '{nice}' & saved")
+        return True
+
+    def _on_pad_dropdown_changed(self, act: str, selected: int) -> None:
+        if self._syncing or selected < 0 or selected >= len(PAD_INPUT_OPTIONS):
+            return
+        self.padbinds[act] = PAD_INPUT_OPTIONS[selected][0]
+        save_config(self.cfg, self.keybinds, self.padbinds, self.extra)
+        self._refresh_mapper_widgets()
+
+    def _apply_pad_preset(self, name: str) -> None:
+        self._cancel_capture()
+        self.cfg["gamepad_layout"] = name
+        self.padbinds = dict(PADBIND_PRESETS[name])
+        save_config(self.cfg, self.keybinds, self.padbinds, self.extra)
+        self._sync_widgets_from_cfg()
+        self._toast(f"Gamepad preset applied: {'Xbox / PS' if name == 'xbox' else 'Nintendo'}")
+
+    def _on_layout_combo_changed(self, selected: int) -> None:
+        if self._syncing:
+            return
+        self._apply_pad_preset("xbox" if selected == 0 else "nintendo")
+
+    def _on_reset_kb_defaults(self, _btn: Gtk.Button) -> None:
+        self._cancel_capture()
+        self.keybinds = {k: list(v) for k, v in DEFAULT_KEYBINDS.items()}
+        save_config(self.cfg, self.keybinds, self.padbinds, self.extra)
+        self._refresh_mapper_widgets()
+        self._toast("Keyboard bindings reset to defaults")
+
+    def _refresh_mapper_widgets(self) -> None:
+        prev = self._syncing
+        self._syncing = True
+        try:
+            for (act, slot), btn in self._kb_buttons.items():
+                if self._capture_kb == (act, slot):
+                    continue
+                val = self.keybinds.get(act, ["", ""])[slot]
+                if val:
+                    btn.set_label(val)
+                    btn.remove_css_class("p5-bind-empty")
+                else:
+                    btn.set_label("—")
+                    btn.add_css_class("p5-bind-empty")
+
+            pad_codes = [c for c, _ in PAD_INPUT_OPTIONS]
+            for act, dd in self._pad_combos.items():
+                code = self.padbinds.get(act, "none")
+                idx = pad_codes.index(code) if code in pad_codes else len(pad_codes) - 1
+                dd.set_selected(idx)
+                if self._capture_pad != act:
+                    self._pad_buttons[act].set_label("Listen")
+        finally:
+            self._syncing = prev
 
     # ---- Page 4: Mods & Saves ---------------------------------------------------------------------
 
     def _build_mods_saves_page(self) -> Gtk.Widget:
         page = Adw.PreferencesPage()
 
-        # Mods Group
         self.mods_group = Adw.PreferencesGroup(
             title="LayeredFS Mod Manager",
-            description=f"Folder: {MODS_DIR}  (Switch Atmosphere romfs layout; applied alphabetically)",
+            description=f"Folder: {GLib.markup_escape_text(str(MODS_DIR))}  (Switch Atmosphere romfs layout; applied alphabetically)",
         )
         mod_hdr_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         btn_install = Gtk.Button(label="Install .zip")
@@ -773,7 +1396,6 @@ class P5RLauncherWindow(Adw.ApplicationWindow):
         page.add(self.mods_group)
         self._mod_rows: list[Gtk.Widget] = []
 
-        # Saves Group
         self.saves_group = Adw.PreferencesGroup(
             title="Save Data &amp; Backups",
             description=f"Live saves: {GLib.markup_escape_text(str(USER_DIR))}",
@@ -809,7 +1431,7 @@ class P5RLauncherWindow(Adw.ApplicationWindow):
             return
         self.cfg.update(PRESETS[name])
         self._sync_widgets_from_cfg()
-        save_config(self.cfg, self.extra)
+        save_config(self.cfg, self.keybinds, self.padbinds, self.extra)
         self._toast(f"Preset applied: {name.upper()}")
 
     def _update_preset_highlight(self) -> None:
@@ -873,8 +1495,12 @@ class P5RLauncherWindow(Adw.ApplicationWindow):
             self.w_layout.set_selected(0 if lay in ("xbox", "1", "pc", "ps", "playstation") else 1)
             self.w_vib.set_value(int(self.cfg["vibration"]) if self.cfg["vibration"].isdigit() else 100)
             self.w_dz.set_value(int(self.cfg["deadzone"]) if self.cfg["deadzone"].isdigit() else 7849)
+            self.w_inv_rx.set_active(self.cfg["invert_rx"] == "1")
+            self.w_inv_ry.set_active(self.cfg["invert_ry"] == "1")
+            self.w_swap_sticks.set_active(self.cfg["swap_sticks"] == "1")
             self.w_mcam.set_active(self.cfg["mouse_camera"] != "0")
             self.w_msens.set_value(int(self.cfg["mouse_sensitivity"]) if self.cfg["mouse_sensitivity"].isdigit() else 100)
+            self._refresh_mapper_widgets()
         finally:
             self._syncing = False
 
@@ -990,7 +1616,7 @@ class P5RLauncherWindow(Adw.ApplicationWindow):
             for b in backups[:10]:
                 sz = human_size(b.stat().st_size)
                 ts = datetime.datetime.fromtimestamp(b.stat().st_mtime).strftime("%Y-%m-%d %H:%M:%S")
-                row = Adw.ActionRow(title=b.name, subtitle=f"{ts} • {sz}")
+                row = Adw.ActionRow(title=GLib.markup_escape_text(b.name), subtitle=f"{ts} • {sz}")
                 rest = Gtk.Button(label="Restore", valign=Gtk.Align.CENTER)
                 rest.connect("clicked", lambda _btn, path=b: self._restore_backup(path))
                 del_btn = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER)
@@ -1052,16 +1678,15 @@ class P5RLauncherWindow(Adw.ApplicationWindow):
         subprocess.Popen(["xdg-open", str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def _on_save_clicked(self, _btn: Gtk.Button) -> None:
-        save_config(self.cfg, self.extra)
-        self._toast(f"Saved {CONFIG_PATH.name}")
+        save_config(self.cfg, self.keybinds, self.padbinds, self.extra)
+        self._toast(f"Saved {CONFIG_PATH.name} (live-reloads in-game)")
 
     def _on_play_clicked(self, _btn: Gtk.Button) -> None:
-        save_config(self.cfg, self.extra)
+        save_config(self.cfg, self.keybinds, self.padbinds, self.extra)
         if not LAUNCH_SCRIPT.exists():
             self._toast(f"Missing {LAUNCH_SCRIPT}")
             return
         env = os.environ.copy()
-        # Ensure clean launch so config.ini values take effect without stale overrides
         for k in ("NX_HANDHELD", "NX_RESOLUTION", "NX_FPS_CAP", "NX_HUD_1080", "NX_FSR", "NX_ULTRAWIDE"):
             env.pop(k, None)
         self._game_proc = subprocess.Popen([str(LAUNCH_SCRIPT), "--direct"], cwd=str(ROOT), env=env)
@@ -1088,8 +1713,9 @@ class P5RLauncherWindow(Adw.ApplicationWindow):
 
 
 class P5RLauncherApp(Adw.Application):
-    def __init__(self):
+    def __init__(self, initial_tab: str = "play"):
         super().__init__(application_id="io.github.sanixmon.p5r_launcher", flags=Gio.ApplicationFlags.FLAGS_NONE)
+        self._initial_tab = initial_tab
 
     def do_activate(self) -> None:
         style_mgr = Adw.StyleManager.get_default()
@@ -1101,13 +1727,26 @@ class P5RLauncherApp(Adw.Application):
 
         win = self.props.active_window
         if not win:
-            win = P5RLauncherWindow(self)
+            win = P5RLauncherWindow(self, initial_tab=self._initial_tab)
+        else:
+            win.stack.set_visible_child_name(self._initial_tab)
         win.present()
 
 
 def main() -> int:
-    app = P5RLauncherApp()
-    return app.run(sys.argv)
+    initial_tab = "play"
+    args = [sys.argv[0]]
+    for a in sys.argv[1:]:
+        if a in ("--controls", "--mapper"):
+            initial_tab = "controls"
+        elif a == "--graphics":
+            initial_tab = "graphics"
+        elif a == "--mods":
+            initial_tab = "mods"
+        else:
+            args.append(a)
+    app = P5RLauncherApp(initial_tab=initial_tab)
+    return app.run(args)
 
 
 if __name__ == "__main__":

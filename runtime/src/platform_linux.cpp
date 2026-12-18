@@ -18,6 +18,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cctype>
 #include <cerrno>
@@ -108,9 +109,143 @@ uint64_t g_rumble_last_ns = 0;
 
 std::atomic<bool> g_mouse_camera_enabled{true};
 std::atomic<int> g_mouse_sensitivity{100};
+std::atomic<bool> g_invert_rx{false};
+std::atomic<bool> g_invert_ry{false};
+std::atomic<bool> g_swap_sticks{false};
 bool g_mouse_captured = false;
 float g_mouse_dx = 0.0f, g_mouse_dy = 0.0f;
 bool g_audio_muted = false;
+
+enum BindAction : int {
+    kActA = 0, kActB, kActX, kActY,
+    kActL, kActR, kActZL, kActZR,
+    kActPlus, kActMinus, kActStickL, kActStickR,
+    kActDpadUp, kActDpadDown, kActDpadLeft, kActDpadRight,
+    kActLStickUp, kActLStickDown, kActLStickLeft, kActLStickRight,
+    kActRStickUp, kActRStickDown, kActRStickLeft, kActRStickRight,
+    kActCount
+};
+
+enum PadInput : int {
+    kPadNone = 0,
+    kPadSouth, kPadEast, kPadWest, kPadNorth,
+    kPadLB, kPadRB, kPadLT, kPadRT,
+    kPadStart, kPadBack, kPadGuide,
+    kPadL3, kPadR3,
+    kPadDpUp, kPadDpDown, kPadDpLeft, kPadDpRight,
+};
+
+constexpr int kPadBindCount = 16;  // kActA .. kActDpadRight
+std::array<std::vector<SDL_Scancode>, kActCount> g_keybinds;
+std::array<PadInput, kPadBindCount> g_padbinds{};
+std::filesystem::file_time_type g_config_mtime{};
+bool g_has_config_mtime = false;
+uint64_t g_last_config_poll_ns = 0;
+
+int parse_action_name(const std::string& k) {
+    static const char* kNames[kActCount] = {
+        "a", "b", "x", "y",
+        "l", "r", "zl", "zr",
+        "plus", "minus", "stick_l", "stick_r",
+        "dpad_up", "dpad_down", "dpad_left", "dpad_right",
+        "lstick_up", "lstick_down", "lstick_left", "lstick_right",
+        "rstick_up", "rstick_down", "rstick_left", "rstick_right",
+    };
+    for (int i = 0; i < kActCount; i++)
+        if (k == kNames[i]) return i;
+    return -1;
+}
+
+PadInput parse_pad_input(const std::string& s) {
+    if (s == "south" || s == "a") return kPadSouth;
+    if (s == "east" || s == "b") return kPadEast;
+    if (s == "west" || s == "x") return kPadWest;
+    if (s == "north" || s == "y") return kPadNorth;
+    if (s == "lb" || s == "l1" || s == "left_shoulder") return kPadLB;
+    if (s == "rb" || s == "r1" || s == "right_shoulder") return kPadRB;
+    if (s == "lt" || s == "l2" || s == "left_trigger") return kPadLT;
+    if (s == "rt" || s == "r2" || s == "right_trigger") return kPadRT;
+    if (s == "start" || s == "options") return kPadStart;
+    if (s == "back" || s == "select" || s == "share") return kPadBack;
+    if (s == "guide" || s == "home") return kPadGuide;
+    if (s == "l3" || s == "left_stick") return kPadL3;
+    if (s == "r3" || s == "right_stick") return kPadR3;
+    if (s == "dpup" || s == "dpad_up") return kPadDpUp;
+    if (s == "dpdown" || s == "dpad_down") return kPadDpDown;
+    if (s == "dpleft" || s == "dpad_left") return kPadDpLeft;
+    if (s == "dpright" || s == "dpad_right") return kPadDpRight;
+    return kPadNone;
+}
+
+bool pad_input_pressed(SDL_Gamepad* pad, PadInput pi) {
+    switch (pi) {
+        case kPadSouth: return SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_SOUTH);
+        case kPadEast: return SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_EAST);
+        case kPadWest: return SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_WEST);
+        case kPadNorth: return SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_NORTH);
+        case kPadLB: return SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER);
+        case kPadRB: return SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
+        case kPadLT: return SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 12000;
+        case kPadRT: return SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 12000;
+        case kPadStart: return SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_START);
+        case kPadBack: return SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_BACK);
+        case kPadGuide: return SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_GUIDE);
+        case kPadL3: return SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_LEFT_STICK);
+        case kPadR3: return SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_RIGHT_STICK);
+        case kPadDpUp: return SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_UP);
+        case kPadDpDown: return SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_DOWN);
+        case kPadDpLeft: return SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_LEFT);
+        case kPadDpRight: return SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT);
+        default: return false;
+    }
+}
+
+void reset_default_keybinds() {
+    for (auto& v : g_keybinds) v.clear();
+    g_keybinds[kActA] = {SDL_SCANCODE_SPACE, SDL_SCANCODE_F};
+    g_keybinds[kActB] = {SDL_SCANCODE_LSHIFT, SDL_SCANCODE_BACKSPACE};
+    g_keybinds[kActX] = {SDL_SCANCODE_J, SDL_SCANCODE_X};
+    g_keybinds[kActY] = {SDL_SCANCODE_K, SDL_SCANCODE_V};
+    g_keybinds[kActL] = {SDL_SCANCODE_Q};
+    g_keybinds[kActR] = {SDL_SCANCODE_E};
+    g_keybinds[kActZL] = {SDL_SCANCODE_Z, SDL_SCANCODE_1};
+    g_keybinds[kActZR] = {SDL_SCANCODE_C, SDL_SCANCODE_3};
+    g_keybinds[kActPlus] = {SDL_SCANCODE_RETURN};
+    g_keybinds[kActMinus] = {SDL_SCANCODE_ESCAPE, SDL_SCANCODE_TAB};
+    g_keybinds[kActStickL] = {SDL_SCANCODE_LCTRL};
+    g_keybinds[kActStickR] = {SDL_SCANCODE_R};
+    g_keybinds[kActDpadUp] = {SDL_SCANCODE_UP};
+    g_keybinds[kActDpadDown] = {SDL_SCANCODE_DOWN};
+    g_keybinds[kActDpadLeft] = {SDL_SCANCODE_LEFT};
+    g_keybinds[kActDpadRight] = {SDL_SCANCODE_RIGHT};
+    g_keybinds[kActLStickUp] = {SDL_SCANCODE_W};
+    g_keybinds[kActLStickDown] = {SDL_SCANCODE_S};
+    g_keybinds[kActLStickLeft] = {SDL_SCANCODE_A};
+    g_keybinds[kActLStickRight] = {SDL_SCANCODE_D};
+    g_keybinds[kActRStickUp] = {SDL_SCANCODE_KP_8};
+    g_keybinds[kActRStickDown] = {SDL_SCANCODE_KP_2};
+    g_keybinds[kActRStickLeft] = {SDL_SCANCODE_LEFTBRACKET, SDL_SCANCODE_KP_4};
+    g_keybinds[kActRStickRight] = {SDL_SCANCODE_RIGHTBRACKET, SDL_SCANCODE_KP_6};
+}
+
+void reset_default_padbinds(bool xbox_layout) {
+    g_padbinds[kActA] = xbox_layout ? kPadSouth : kPadEast;
+    g_padbinds[kActB] = xbox_layout ? kPadEast : kPadSouth;
+    g_padbinds[kActX] = xbox_layout ? kPadWest : kPadNorth;
+    g_padbinds[kActY] = xbox_layout ? kPadNorth : kPadWest;
+    g_padbinds[kActL] = kPadLB;
+    g_padbinds[kActR] = kPadRB;
+    g_padbinds[kActZL] = kPadLT;
+    g_padbinds[kActZR] = kPadRT;
+    g_padbinds[kActPlus] = kPadStart;
+    g_padbinds[kActMinus] = kPadBack;
+    g_padbinds[kActStickL] = kPadL3;
+    g_padbinds[kActStickR] = kPadR3;
+    g_padbinds[kActDpadUp] = kPadDpUp;
+    g_padbinds[kActDpadDown] = kPadDpDown;
+    g_padbinds[kActDpadLeft] = kPadDpLeft;
+    g_padbinds[kActDpadRight] = kPadDpRight;
+}
 
 void set_title_toast(const std::string& msg) {
     if (!g_window) return;
@@ -191,10 +326,133 @@ void write_default_config(const std::string& path) {
         << "deadzone = 7849\n"
         << "# Mouse right-stick camera (hold Right Mouse Button, or toggle capture with F9)\n"
         << "mouse_camera = 1\n"
-        << "mouse_sensitivity = 100\n\n"
+        << "mouse_sensitivity = 100\n"
+        << "invert_rx = 0\n"
+        << "invert_ry = 0\n"
+        << "swap_sticks = 0\n\n"
         << "[system]\n"
         << "# Language: auto, en-US, es, fr, de, it, ja, ko, zh-Hans, zh-Hant\n"
         << "language = auto\n";
+}
+
+void parse_keybind_list(int act, const std::string& val) {
+    if (act < 0 || act >= kActCount) return;
+    g_keybinds[act].clear();
+    std::string lower = to_lower_ascii(val);
+    if (lower.empty() || lower == "none" || lower == "unbound") return;
+    size_t start = 0;
+    while (start <= val.size()) {
+        size_t comma = val.find(',', start);
+        std::string tok = trim_ws(comma == std::string::npos ? val.substr(start) : val.substr(start, comma - start));
+        if (!tok.empty() && to_lower_ascii(tok) != "none") {
+            SDL_Scancode sc = SDL_GetScancodeFromName(tok.c_str());
+            if (sc != SDL_SCANCODE_UNKNOWN)
+                g_keybinds[act].push_back(sc);
+            else
+                nx::log("config: unknown keyboard key '%s'", tok.c_str());
+        }
+        if (comma == std::string::npos) break;
+        start = comma + 1;
+    }
+}
+
+void load_controls_from_config(const std::string& path, bool live_reload) {
+    std::ifstream in(path);
+    if (!in) return;
+
+    std::string section;
+    std::vector<std::pair<int, std::string>> kb_overrides;
+    std::vector<std::pair<int, PadInput>> pad_overrides;
+    bool saw_layout = false;
+    bool file_xbox = g_gamepad_swap.load(std::memory_order_relaxed);
+    int file_vib = g_vibration_pct.load(std::memory_order_relaxed);
+    int file_dz = g_deadzone.load(std::memory_order_relaxed);
+    bool file_mcam = g_mouse_camera_enabled.load(std::memory_order_relaxed);
+    int file_msens = g_mouse_sensitivity.load(std::memory_order_relaxed);
+    bool file_inv_rx = false, file_inv_ry = false, file_swap_sticks = false;
+
+    std::string line;
+    while (std::getline(in, line)) {
+        std::string t = trim_ws(line);
+        if (t.empty() || t[0] == '#' || t[0] == ';') continue;
+        if (t.front() == '[' && t.back() == ']') {
+            section = to_lower_ascii(trim_ws(t.substr(1, t.size() - 2)));
+            continue;
+        }
+        size_t eq = t.find('=');
+        if (eq == std::string::npos) continue;
+        std::string key = to_lower_ascii(trim_ws(t.substr(0, eq)));
+        std::string val = trim_ws(t.substr(eq + 1));
+        if (key.empty()) continue;
+
+        if (section == "keybinds") {
+            int act = parse_action_name(key);
+            if (act >= 0) kb_overrides.emplace_back(act, val);
+        } else if (section == "padbinds") {
+            int act = parse_action_name(key);
+            if (act >= 0 && act < kPadBindCount) pad_overrides.emplace_back(act, parse_pad_input(to_lower_ascii(val)));
+        } else if (section == "input" || section.empty()) {
+            if (key == "gamepad_layout") {
+                std::string v = to_lower_ascii(val);
+                file_xbox = (v == "1" || v == "xbox" || v == "pc" || v == "ps" || v == "playstation");
+                saw_layout = true;
+            } else if (key == "vibration") {
+                file_vib = std::clamp(std::atoi(val.c_str()), 0, 100);
+            } else if (key == "deadzone") {
+                file_dz = std::clamp(std::atoi(val.c_str()), 0, 16000);
+            } else if (key == "mouse_camera") {
+                file_mcam = (val != "0" && to_lower_ascii(val) != "false");
+            } else if (key == "mouse_sensitivity") {
+                file_msens = std::clamp(std::atoi(val.c_str()), 10, 400);
+            } else if (key == "invert_rx") {
+                file_inv_rx = (val == "1" || to_lower_ascii(val) == "true");
+            } else if (key == "invert_ry") {
+                file_inv_ry = (val == "1" || to_lower_ascii(val) == "true");
+            } else if (key == "swap_sticks") {
+                file_swap_sticks = (val == "1" || to_lower_ascii(val) == "true");
+            }
+        }
+    }
+
+    if (live_reload) {
+        if (saw_layout) g_gamepad_swap.store(file_xbox, std::memory_order_relaxed);
+        g_vibration_pct.store(file_vib, std::memory_order_relaxed);
+        g_deadzone.store(file_dz, std::memory_order_relaxed);
+        g_mouse_camera_enabled.store(file_mcam, std::memory_order_relaxed);
+        g_mouse_sensitivity.store(file_msens, std::memory_order_relaxed);
+    }
+    g_invert_rx.store(file_inv_rx, std::memory_order_relaxed);
+    g_invert_ry.store(file_inv_ry, std::memory_order_relaxed);
+    g_swap_sticks.store(file_swap_sticks, std::memory_order_relaxed);
+
+    reset_default_keybinds();
+    for (const auto& [act, val] : kb_overrides) parse_keybind_list(act, val);
+
+    reset_default_padbinds(g_gamepad_swap.load(std::memory_order_relaxed));
+    for (const auto& [act, pi] : pad_overrides) g_padbinds[act] = pi;
+
+    std::error_code ec;
+    auto mt = std::filesystem::last_write_time(path, ec);
+    if (!ec) g_config_mtime = mt, g_has_config_mtime = true;
+
+    if (live_reload || !kb_overrides.empty() || !pad_overrides.empty())
+        nx::log("input: %s custom controls (%zu keybinds, %zu padbinds, invert=%d/%d, swap_sticks=%d)",
+                live_reload ? "reloaded" : "loaded", kb_overrides.size(), pad_overrides.size(),
+                int(file_inv_rx), int(file_inv_ry), int(file_swap_sticks));
+}
+
+void maybe_reload_controls() {
+    uint64_t now = monotonic_ns();
+    if (now - g_last_config_poll_ns < 1'000'000'000ull) return;
+    g_last_config_poll_ns = now;
+    std::string path = data_root() + "/config.ini";
+    std::error_code ec;
+    auto mt = std::filesystem::last_write_time(path, ec);
+    if (ec) return;
+    if (!g_has_config_mtime || mt != g_config_mtime) {
+        load_controls_from_config(path, true);
+        set_title_toast("Controls reloaded from config.ini");
+    }
 }
 
 void load_config_ini() {
@@ -211,10 +469,16 @@ void load_config_ini() {
 
     int loaded = 0;
     std::string preset_name;
+    std::string section;
     std::string line;
     while (std::getline(in, line)) {
         std::string t = trim_ws(line);
-        if (t.empty() || t[0] == '#' || t[0] == ';' || t[0] == '[') continue;
+        if (t.empty() || t[0] == '#' || t[0] == ';') continue;
+        if (t.front() == '[' && t.back() == ']') {
+            section = to_lower_ascii(trim_ws(t.substr(1, t.size() - 2)));
+            continue;
+        }
+        if (section == "keybinds" || section == "padbinds") continue;
         size_t eq = t.find('=');
         if (eq == std::string::npos) continue;
         std::string key = to_lower_ascii(trim_ws(t.substr(0, eq)));
@@ -358,6 +622,7 @@ void load_config_ini() {
 
     nx::log("config: loaded %s (%d entries; layout=%s, vibration=%d%%, mouse_cam=%d)", path.c_str(), loaded,
             g_gamepad_swap.load() ? "xbox" : "nintendo", g_vibration_pct.load(), int(g_mouse_camera_enabled.load()));
+    load_controls_from_config(path, false);
 }
 
 }  // namespace
@@ -610,76 +875,63 @@ static void sample_input() {
     update_gamepad_rumble();
 
     if (g_gamepad) {
-        const bool swap = g_gamepad_swap.load(std::memory_order_relaxed);
         const int dz = g_deadzone.load(std::memory_order_relaxed);
-        // Nintendo: East=A, South=B, North=X, West=Y.
-        // Xbox/PS:  South=A, East=B, West=X, North=Y.
-        if (SDL_GetGamepadButton(g_gamepad, swap ? SDL_GAMEPAD_BUTTON_SOUTH : SDL_GAMEPAD_BUTTON_EAST)) p.buttons |= kA;
-        if (SDL_GetGamepadButton(g_gamepad, swap ? SDL_GAMEPAD_BUTTON_EAST : SDL_GAMEPAD_BUTTON_SOUTH)) p.buttons |= kB;
-        if (SDL_GetGamepadButton(g_gamepad, swap ? SDL_GAMEPAD_BUTTON_WEST : SDL_GAMEPAD_BUTTON_NORTH)) p.buttons |= kX;
-        if (SDL_GetGamepadButton(g_gamepad, swap ? SDL_GAMEPAD_BUTTON_NORTH : SDL_GAMEPAD_BUTTON_WEST)) p.buttons |= kY;
+        static const uint64_t kActBits[kPadBindCount] = {
+            kA, kB, kX, kY, kL, kR, kZL, kZR, kPlus, kMinus, kStickL, kStickR,
+            kUp, kDown, kLeft, kRight,
+        };
+        for (int i = 0; i < kPadBindCount; i++)
+            if (pad_input_pressed(g_gamepad, g_padbinds[i])) p.buttons |= kActBits[i];
 
-        struct Map {
-            SDL_GamepadButton b;
-            uint64_t bit;
-        };
-        static const Map map[] = {
-            {SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, kL},  {SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, kR},
-            {SDL_GAMEPAD_BUTTON_START, kPlus},       {SDL_GAMEPAD_BUTTON_BACK, kMinus},
-            {SDL_GAMEPAD_BUTTON_LEFT_STICK, kStickL}, {SDL_GAMEPAD_BUTTON_RIGHT_STICK, kStickR},
-            {SDL_GAMEPAD_BUTTON_DPAD_LEFT, kLeft},   {SDL_GAMEPAD_BUTTON_DPAD_UP, kUp},
-            {SDL_GAMEPAD_BUTTON_DPAD_RIGHT, kRight}, {SDL_GAMEPAD_BUTTON_DPAD_DOWN, kDown},
-        };
-        for (const Map& m : map)
-            if (SDL_GetGamepadButton(g_gamepad, m.b)) p.buttons |= m.bit;
-        if (SDL_GetGamepadAxis(g_gamepad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 12000) p.buttons |= kZL;
-        if (SDL_GetGamepadAxis(g_gamepad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 12000) p.buttons |= kZR;
         auto axis = [&](SDL_GamepadAxis a, bool invert) {
             int v = SDL_GetGamepadAxis(g_gamepad, a);
             if (v > -dz && v < dz) return 0;
             v = std::clamp(v, -kStickMax, kStickMax);
             return invert ? -v : v;
         };
-        p.lx = axis(SDL_GAMEPAD_AXIS_LEFTX, false);
-        p.ly = axis(SDL_GAMEPAD_AXIS_LEFTY, true);  // SDL: down is positive; Horizon: up is positive
-        p.rx = axis(SDL_GAMEPAD_AXIS_RIGHTX, false);
-        p.ry = axis(SDL_GAMEPAD_AXIS_RIGHTY, true);
+        int lx = axis(SDL_GAMEPAD_AXIS_LEFTX, false);
+        int ly = axis(SDL_GAMEPAD_AXIS_LEFTY, true);  // SDL: down is positive; Horizon: up is positive
+        int rx = axis(SDL_GAMEPAD_AXIS_RIGHTX, false);
+        int ry = axis(SDL_GAMEPAD_AXIS_RIGHTY, true);
+        if (g_swap_sticks.load(std::memory_order_relaxed)) {
+            std::swap(lx, rx);
+            std::swap(ly, ry);
+        }
+        if (g_invert_rx.load(std::memory_order_relaxed)) rx = -rx;
+        if (g_invert_ry.load(std::memory_order_relaxed)) ry = -ry;
+        p.lx = lx, p.ly = ly, p.rx = rx, p.ry = ry;
     }
 
-    // Keyboard + Mouse Camera:
-    //   WASD: Left Stick | Arrows: D-Pad | [ / ] or Numpad 4/6/8/2 or Mouse (RMB / F9): Right Stick Camera
-    //   Space/F: A | Shift/Backspace: B | J/X: X | K/V: Y | Q/E: L/R | Z/1 & C/3: ZL/ZR
-    //   Enter: + | Esc/Tab: - | LCtrl: L3 | R: R3 (Camera Reset)
+    // Customizable Keyboard (from [keybinds] in config.ini) + Mouse Right-Stick Camera
     if (g_window && (SDL_GetWindowFlags(g_window) & SDL_WINDOW_INPUT_FOCUS)) {
         const bool* k = SDL_GetKeyboardState(nullptr);
-        int kb_lx = (k[SDL_SCANCODE_D] ? kStickMax : 0) - (k[SDL_SCANCODE_A] ? kStickMax : 0);
-        int kb_ly = (k[SDL_SCANCODE_W] ? kStickMax : 0) - (k[SDL_SCANCODE_S] ? kStickMax : 0);
+        const bool alt_held = k[SDL_SCANCODE_LALT] || k[SDL_SCANCODE_RALT];
+        auto act_down = [&](int act) -> bool {
+            for (SDL_Scancode sc : g_keybinds[act]) {
+                if (sc == SDL_SCANCODE_RETURN && alt_held) continue;
+                if (sc == SDL_SCANCODE_ESCAPE && g_mouse_captured) continue;
+                if (k[sc]) return true;
+            }
+            return false;
+        };
+        static const uint64_t kActBits[kPadBindCount] = {
+            kA, kB, kX, kY, kL, kR, kZL, kZR, kPlus, kMinus, kStickL, kStickR,
+            kUp, kDown, kLeft, kRight,
+        };
+        for (int i = 0; i < kPadBindCount; i++)
+            if (act_down(i)) p.buttons |= kActBits[i];
+
+        int kb_lx = (act_down(kActLStickRight) ? kStickMax : 0) - (act_down(kActLStickLeft) ? kStickMax : 0);
+        int kb_ly = (act_down(kActLStickUp) ? kStickMax : 0) - (act_down(kActLStickDown) ? kStickMax : 0);
         if (kb_lx) p.lx = kb_lx;
         if (kb_ly) p.ly = kb_ly;
 
-        if (k[SDL_SCANCODE_LEFT]) p.buttons |= kLeft;
-        if (k[SDL_SCANCODE_RIGHT]) p.buttons |= kRight;
-        if (k[SDL_SCANCODE_UP]) p.buttons |= kUp;
-        if (k[SDL_SCANCODE_DOWN]) p.buttons |= kDown;
-
-        int kb_rx = ((k[SDL_SCANCODE_RIGHTBRACKET] || k[SDL_SCANCODE_KP_6]) ? kStickMax : 0) -
-                    ((k[SDL_SCANCODE_LEFTBRACKET] || k[SDL_SCANCODE_KP_4]) ? kStickMax : 0);
-        int kb_ry = (k[SDL_SCANCODE_KP_8] ? kStickMax : 0) - (k[SDL_SCANCODE_KP_2] ? kStickMax : 0);
+        int kb_rx = (act_down(kActRStickRight) ? kStickMax : 0) - (act_down(kActRStickLeft) ? kStickMax : 0);
+        int kb_ry = (act_down(kActRStickUp) ? kStickMax : 0) - (act_down(kActRStickDown) ? kStickMax : 0);
+        if (g_invert_rx.load(std::memory_order_relaxed)) kb_rx = -kb_rx;
+        if (g_invert_ry.load(std::memory_order_relaxed)) kb_ry = -kb_ry;
         if (kb_rx) p.rx = kb_rx;
         if (kb_ry) p.ry = kb_ry;
-
-        if (k[SDL_SCANCODE_SPACE] || k[SDL_SCANCODE_F]) p.buttons |= kA;
-        if (k[SDL_SCANCODE_LSHIFT] || k[SDL_SCANCODE_RSHIFT] || k[SDL_SCANCODE_BACKSPACE]) p.buttons |= kB;
-        if (k[SDL_SCANCODE_J] || k[SDL_SCANCODE_X]) p.buttons |= kX;
-        if (k[SDL_SCANCODE_K] || k[SDL_SCANCODE_V]) p.buttons |= kY;
-        if (k[SDL_SCANCODE_Q]) p.buttons |= kL;
-        if (k[SDL_SCANCODE_E]) p.buttons |= kR;
-        if (k[SDL_SCANCODE_Z] || k[SDL_SCANCODE_1]) p.buttons |= kZL;
-        if (k[SDL_SCANCODE_C] || k[SDL_SCANCODE_3]) p.buttons |= kZR;
-        if (k[SDL_SCANCODE_RETURN] && !(k[SDL_SCANCODE_LALT] || k[SDL_SCANCODE_RALT])) p.buttons |= kPlus;
-        if ((k[SDL_SCANCODE_ESCAPE] && !g_mouse_captured) || k[SDL_SCANCODE_TAB]) p.buttons |= kMinus;
-        if (k[SDL_SCANCODE_LCTRL]) p.buttons |= kStickL;
-        if (k[SDL_SCANCODE_R]) p.buttons |= kStickR;
 
         // Mouse camera look (when captured via F9 or holding Right Mouse Button)
         if (g_mouse_camera_enabled.load(std::memory_order_relaxed)) {
@@ -691,10 +943,12 @@ static void sample_input() {
             }
             if (g_mouse_captured || (mb & SDL_BUTTON_RMASK)) {
                 const float gain = 2600.0f * (float(g_mouse_sensitivity.load(std::memory_order_relaxed)) / 100.0f);
+                const float sx = g_invert_rx.load(std::memory_order_relaxed) ? -1.0f : 1.0f;
+                const float sy = g_invert_ry.load(std::memory_order_relaxed) ? 1.0f : -1.0f;
                 if (std::abs(g_mouse_dx) > 0.05f)
-                    p.rx = std::clamp(int(g_mouse_dx * gain), -kStickMax, kStickMax);
+                    p.rx = std::clamp(int(g_mouse_dx * gain * sx), -kStickMax, kStickMax);
                 if (std::abs(g_mouse_dy) > 0.05f)
-                    p.ry = std::clamp(int(-g_mouse_dy * gain), -kStickMax, kStickMax);
+                    p.ry = std::clamp(int(g_mouse_dy * gain * sy), -kStickMax, kStickMax);
             }
         }
     }
@@ -1025,9 +1279,14 @@ int main() {
                     g_audio_muted = !g_audio_muted;
                     audio_pause(g_audio_muted);
                     set_title_toast(g_audio_muted ? "Audio: MUTED" : "Audio: ON");
+                } else if (e.key.scancode == SDL_SCANCODE_F7) {
+                    load_controls_from_config(data_root() + "/config.ini", true);
+                    set_title_toast("Controls reloaded from config.ini");
                 } else if (e.key.scancode == SDL_SCANCODE_F8) {
                     bool xbox = !g_gamepad_swap.load(std::memory_order_relaxed);
                     g_gamepad_swap.store(xbox, std::memory_order_relaxed);
+                    std::swap(g_padbinds[kActA], g_padbinds[kActB]);
+                    std::swap(g_padbinds[kActX], g_padbinds[kActY]);
                     set_title_toast(xbox ? "Gamepad Layout: Xbox / PS" : "Gamepad Layout: Nintendo");
                 } else if (e.key.scancode == SDL_SCANCODE_F9 && g_window) {
                     g_mouse_captured = !g_mouse_captured;
@@ -1050,6 +1309,7 @@ int main() {
         }
         for (auto& fn : work) fn();
         tick_title_toast();
+        maybe_reload_controls();
         sample_input();
         SDL_Delay(2);
     }
