@@ -1,160 +1,144 @@
-# Persona 5 Royal for Android (native port)
+# Persona 5 Royal for Linux x86_64 (`p5r-linux`)
 
-> [!WARNING]
-> **Maintenance of this port has been stopped.** This repository is no longer actively maintained.
+A native **Linux x86_64** static-recompilation port of **Persona 5 Royal (Nintendo Switch, v1.0.0)** forked from [Brandon04Gonzalez/p5r-android](https://github.com/Brandon04Gonzalez/p5r-android) and built on the [SwitchGamesRecomp](https://github.com/BelmanteGu/SuperMarioWonderRecomp) runtime.
 
-An Android app that runs **your own copy** of Persona 5 Royal (Nintendo Switch, version 1.0.0) natively on an arm64
-phone or tablet. The Switch's operating system services, its audio, video and input, and NVN (the Switch's graphics
-API) are reimplemented on Android, with Vulkan for the graphics. The game's own code runs directly on the phone's CPU:
-the Switch and Android phones share the same CPU architecture (AArch64).
-
-**No PC needed:** install the APK, pick your game file (`.nsp` or `.xci`) and your `prod.keys` on the phone, let it
-prepare the game once (a few minutes), and play. The game is read from your file as it is; nothing is extracted.
+Instead of emulating the Nintendo Switch CPU at runtime, your legally dumped Switch executable (`main` + `sdk`) is statically recompiled ahead-of-time from AArch64 to native x86_64 C++20 (`-march=x86-64-v3`), its ~29,589 Maxwell shaders are translated offline to Vulkan SPIR-V, and game assets are streamed **in-place** directly from your `.nsp`/`.xci` without extracting 15 GB of RomFS.
 
 > [!IMPORTANT]
-> **No game files are included, here or in the APK.** This repository and its releases hold no game code, assets,
-> shaders, keys or firmware. The APK is only the engine: it reads the game from your own dump. You need your own
-> legally dumped copy of the game (the base game, version 1.0.0) and your own `prod.keys`. How to dump them from your
-> console is **not** covered here. Please do not ask for game files or keys.
+> **No game files, keys, shaders, or recompiled code are included in this repository.**
+> You must supply your own legally dumped copy of **Persona 5 Royal v1.0.0 (base game)** (`US 01005CA01580E000`, `EU 01004B10157F2000`, `JP 0100B880154FC000`, or `Asia 01006BB00C6F0000`) and your console's `prod.keys` (and `title.keys` if required). All generated files stay inside the gitignored `private/` directory.
 
-Persona 5 Royal is © ATLUS / © SEGA. This is an unofficial fan project, not affiliated with or endorsed by ATLUS,
-SEGA or Nintendo.
+Persona 5 Royal is © ATLUS / © SEGA. Nintendo Switch is a trademark of Nintendo. This is an unofficial fan project, not affiliated with or endorsed by ATLUS, SEGA, or Nintendo.
 
-## Community
+---
 
-- **Discord** (English and Spanish channels), for news, help and testing: https://discord.gg/rMgRneBTCe
+## Linux Desktop Features
 
-## Install
+### Core Engine & Graphics
+- **In-Place NSP/XCI Streaming** (`tools/p5r_prep_cli.cpp` + `runtime/src/game_image.cpp`): Extracts only ExeFS + Maxwell shaders; streams RomFS on the fly via AES-CTR (saves ~15 GB disk space).
+- **Linux VP9 Anime Cutscene Decoder** (`runtime/src/hle_movie.cpp`): Multi-threaded `libvpx` VP9 decoder converting planar YUV directly to tight NV12 for P5R's CRI Mana video playback (1080p30 opening & anime cutscenes).
+- **Vulkan Present Pass** (`runtime/src/nvn/nvn_present.cpp`):
+  - Aspect-ratio-preserving 16:9 letterboxing (Wayland/tiling WM friendly, e.g. `niri`, Hyprland, Sway) or live stretch toggle.
+  - **AMD FSR 1.0** single-pass EASU + RCAS upscaling & sharpening (`NX_FSR=1`).
+  - **1080p Sharp HUD** (`NX_HUD_1080=1`): Renders crisp 1080p UI/portraits over a fast 720p 3D scene (~2.3 ms overhead on Intel UHD 620).
+  - **Hor+ Ultrawide** (`NX_ULTRAWIDE=1` / `21:9` / `32:9`): Widens 3D camera while keeping UI 16:9.
+  - Built-in shader FPS counter overlay.
+- **Intel UHD 620 & x86_64 Optimizations**:
+  - Deferred render-pass clears (`NX_CLEARS_V2=1`), compute-skinning write-back elimination (`NX_EXP_NO_WB=1`), and safe asynchronous Vulkan pipeline compilation (`NX_ASYNC_PIPELINES=2`) with on-disk `VkPipelineCache`.
+  - Hardware 4-stream **SSE4.2 CRC32** (`_mm_crc32_u64`) for texture/buffer upload verification (`runtime/src/nvn/nvn_sampler.cpp`).
+  - Automatic 4x anisotropic filtering cap on integrated GPUs (16x preserved on discrete GPUs).
+  - Adaptive **30–60 FPS** pacing (`fps_cap = 60` without slow-motion).
+- **SDL3 Audio Latency & A/V Sync** (`runtime/src/platform_linux.cpp`): Hardware period + queued stream latency reporting with smooth A/V sync delay ring.
 
-1. Copy your **Persona 5 Royal 1.0.0** `.nsp` (or `.xci`) and your `prod.keys` to the phone (the Download folder is
-   fine). The base game only: not the update.
-2. Install **P5R** from the [Releases](../../releases) page (allow installing apps from your browser or file manager
-   when Android asks).
-3. Open it and allow "All files access" (for its folder `Internal storage/Persona 5 Royal`: settings, saves, shaders).
-4. **Game file → Choose**: pick your `.nsp`/`.xci`. **Keys → Choose**: pick your `prod.keys` (and `title.keys` too, if
-   your dump needs it; you can select both). The app keeps the keys in its private storage; they are not uploaded or
-   included in the APK.
-5. Press **Prepare the game**. Keep the app open: it checks the game and translates its ~30,000 shaders for your GPU
-   (about two minutes on a mid-range tablet; once).
-6. Press **Play**.
+### Controls, Launcher & Mod Management
+- **GTK4 / Libadwaita Desktop Launcher** (`tools/p5r-launcher.py`):
+  - Persona 5 dark crimson theme with 1-click presets (*Balanced UHD 620*, *Max Performance*, *High 1080p*, *60 FPS Adaptive*).
+  - Full graphics, display, upscaling, and language configuration synced with `private/p5r/config.ini`.
+  - **LayeredFS Mod Manager**: Scans `private/p5r/mods/`, 1-click enable/disable (`_` prefix toggle), and `.zip` installer (supports Atmosphere `romfs/` layout).
+  - **Save Backup & Restore**: 1-click `.tar.gz` archiving and restore for `private/p5r/user/`.
+- **Interactive Control Mapper** (`p5r-launcher --controls`):
+  - **Keyboard Mapper**: Rebind all 24 actions (Face/Combat, Shoulders/Triggers, D-Pad, Left Stick, Right Stick Camera) with Primary + Alt key slots and conflict detection.
+  - **Gamepad Mapper**: Live physical controller detection & button/trigger capture via SDL3 (`libSDL3.so.0`), manual dropdown binding, Xbox/PS & Nintendo presets, `SDL_RumbleGamepad` vibration, hot-plug reconnect, stick deadzone, camera axis invert, and Southpaw stick swap.
+  - **Mouse Right-Stick Camera**: Hold Right Mouse Button or press `F9` to capture cursor.
+  - **Live Config Reload**: Changes saved to `config.ini` reload automatically inside the running game within 1 second (or immediately with `F7`).
 
-Keep the game file where it is: every start reads the game from it. Saves are kept in
-`Internal storage/Persona 5 Royal/user/save`; the home screen can import and export them. Mods (LayeredFS style) can be
-placed in `Internal storage/Persona 5 Royal/mods/<ModName>/romfs/...` (see [docs/MODS.md](docs/MODS.md)).
+### Live Desktop Hotkeys
 
-### Options
+| Hotkey | Action |
+|---|---|
+| `F3` | Toggle on-screen FPS counter |
+| `F4` | Toggle 16:9 Letterbox ↔ Stretch |
+| `F6` | Mute / Unmute audio |
+| `F7` | Reload Control Mapper (`config.ini`) immediately |
+| `F8` | Swap Gamepad Face Layout (Xbox/PS ↔ Nintendo) |
+| `F9` | Toggle Mouse Camera Capture (`Esc` releases) |
+| `F11` / `Alt+Enter` | Toggle Fullscreen |
 
-Text language, resolution (360p, 480p, 720p, or 1080p), interface resolution, graphics (texture detail), frame rate
-cap (30, or 60 experimental), shadows, FPS counter, **Fullscreen (stretch)**, **Crowd NPCs** (toggle off to boost FPS in busy areas like Shibuya), **Post-processing / Bloom** (toggle off for lighter GPU load), **Touch controls** (show, size, opacity, L3/R3 buttons, and custom layout editor), **Touch stick & camera sensitivity** (50% to 250%), **Physical gamepad layout** (Nintendo vs Xbox/Android A/B and X/Y swap), **Import CPK** (for fan translations / language packs), and **Export logs** (generate and share debug logs directly from the device).
+---
 
-## Requirements
+## Verified Hardware Status
 
-- An arm64 Android phone or tablet with **Android 10 or newer** and **Vulkan 1.1**, 6 GB of RAM or more (8 GB
-  recommended).
-- Storage: the game file (about 15 GB) plus about 1 GB for the translated shaders and saves.
-- Your own dump of **Persona 5 Royal 1.0.0** (US `01005CA01580E000`, EU `01004B10157F2000`, JP `0100B880154FC000`, or Asia `01006BB00C6F0000`) and your console's `prod.keys`.
-
-## Status
-
-The no-PC flow (selecting the game and keys, preparing shaders, and launching from the NSP) has been verified on **one
-device** so far:
-
-| Device | SoC / GPU | Results |
+| Machine | CPU / GPU / OS | Verified Results |
 |---|---|---|
-| Lenovo Tab M11 (Android 14, 8 GB) | Snapdragon 685 / Adreno 610, Vulkan 1.1 | menus 60 fps, 3D title ~14 fps, the casino ~20 fps |
+| ThinkPad T480 | Intel i5-8350U (8T, `x86-64-v3`), 8 GB RAM, Intel UHD Graphics 620 (Vulkan 1.4), CachyOS Linux (Wayland `niri`) | **Balanced (720p + HUD 1080p + FSR)**: locked **30.0 FPS** on 3D Shibuya title (`GPU 18.86 ms`, `replay 7.29 ms`) • **1080p30 VP9 Opening Anime**: locked **30.0 FPS** (`replay 2.2 ms`) • **60 FPS Adaptive + 21:9 Ultrawide**: **60.0 FPS** in menus/transitions (`GPU 7.5 ms`), smooth adaptive pacing in heavy 3D |
 
-The Adreno 610 is a low-end GPU: on faster phones expect more. Other GPUs (Mali, PowerVR, Xclipse, newer Adreno) are
-untested. Reports are welcome (see [Reporting problems](#reporting-problems)).
+---
 
-What works: the menus, films (hardware VP9), sound, cutscenes in sync, battles, saving and loading, 30 or 60 fps cap,
-touch controls (movable) and game controllers, the text language of your choice.
+## Building on Linux (Arch / CachyOS)
 
-Known limits: version 1.0.0 only (not the update); performance on low-end GPUs; the shadows option costs a lot on
-weak GPUs (off by default).
-
-## How it works
-
-- **Native execution (the loader).** The APK reads `main` and `sdk` from your game file's ExeFS, maps and links them
-  as the Switch's loader would, and runs them on the phone's CPU (`runtime/src/nce/`). The few instructions that cannot
-  run on Android as they are get patched into small stubs: system calls (`svc`), the thread-pointer registers, and the
-  system counter. Calls into Switch system libraries go to the runtime's implementations.
-- **The game file, read in place.** The NSP/XCI is opened with your keys (`android/wonder/importer/nxgame.h`) and the
-  game's files are decrypted on the fly as the game reads them (`runtime/src/game_image.cpp`).
-- **Shaders** are translated once, on the phone, from the game's Maxwell shaders to SPIR-V with
-  [Ryujinx](https://github.com/Ryubing/Ryujinx)'s shader translator (MIT), compiled to a native Android library with
-  .NET NativeAOT (`libspirvharness.so`). The extraction is `games/p5r/import/`.
-- **The runtime** is the Switch runtime of
-  [Super Mario Bros. Wonder Recomp](https://github.com/BelmanteGu/SuperMarioWonderRecomp) (SwitchGamesRecomp, MIT,
-  by BelmanteGu / Projeto Belmante). It provides the kernel, the services, NVN on Vulkan, audio (AAudio), hardware video
-  decoding (MediaCodec) and touch controls. This port adds Persona 5 Royal's needs and the native loader.
-
-The project started as a static recompilation (the game's code translated to C++), the upstream project's approach.
-That build is still there for debugging on Windows (`games/p5r/tools/build_pc.cmd`), but it needs your own
-recompiled game code, so it is private by nature. The Android APK is the native build (`NX_NCE`), which holds no game
-code and can be shared. `games/p5r/tools/prepare_data.ps1` still prepares a data folder on a PC, for that build or
-for testing.
-
-## Building the APK
-
-On Windows, with the Android SDK (`ANDROID_HOME`, or Android Studio's default location; platform 35, build-tools
-35.0.0, NDK 28.2.13676358), a JDK 17+ (`JAVA_HOME`, or Android Studio's own), the Vulkan headers 1.4.357, and Docker
-Desktop (once, for the shader translator library):
-```powershell
-python -m venv private\venv; private\venv\Scripts\pip install cmake ninja
-git clone --depth 1 --branch v1.4.357 https://github.com/KhronosGroup/Vulkan-Headers private\third_party\Vulkan-Headers-1.4.357
-# the translator: Ryubing's source, then the library (NativeAOT for Android needs Linux: a Docker container)
-mkdir private\third_party\ryubing
-curl.exe -L -o private\third_party\ryubing.tar.gz https://codeberg.org/Software_arch/Ryubing/archive/a82350bb77.tar.gz
-tar -xzf private\third_party\ryubing.tar.gz -C private\third_party\ryubing --strip-components=1
-docker run --rm -v "${PWD}:/src" -w /src mcr.microsoft.com/dotnet/sdk:10.0 sh games/p5r/tools/build_harness_android.sh
-games\p5r\tools\build_android.cmd -Nce            # -> private\p5r\apk_nce\p5r.apk; -Install installs it with adb
+### 1. Dependencies
+```bash
+sudo pacman -S --needed clang lld cmake ninja pkgconf sdl3 libvpx vulkan-headers vulkan-icd-loader \
+    python python-gobject gtk4 libadwaita dotnet-sdk-10.0
 ```
-The APK is signed with your Android debug key (`%USERPROFILE%\.android\debug.keystore`; Android Studio makes it, or
-`keytool -genkeypair -keystore %USERPROFILE%\.android\debug.keystore -storepass android -keypass android -alias
-androiddebugkey -dname "CN=Android Debug,O=Android,C=US" -keyalg RSA -validity 10000`). Without `-Nce` the script
-builds the recompiled flavour, which needs your own recompiled game code in `private\p5r\gen` (see `docs/RECOMP.md`)
-and must never be shared.
-
-## Reporting problems
-
-Open an issue with your phone's model, SoC/GPU, Android version and RAM, what you did and what happened, and the log:
+Create a Python venv for the static recompiler & font generator:
+```bash
+python -m venv private/venv
+private/venv/bin/pip install capstone lz4 zstandard fonttools
 ```
-adb logcat -s p5r:V > p5r-log.txt
+
+### 2. Prepare Game Data, Shaders & Recompiled Code
+1. Build host tools (`p5r_prep` and `spirv_harness` using [Ryubing](https://github.com/Ryubing/Ryujinx) shader translator sources in `private/third_party/ryubing`).
+2. Extract ExeFS + Maxwell shaders in-place from your `.nsp`:
+   ```bash
+   private/build/importer/p5r_prep /path/to/p5r.nsp /path/to/prod.keys private/p5r /path/to/title.keys
+   ```
+3. Recompile `main` and `sdk` NSOs to C++20 (`private/p5r/gen/`):
+   ```bash
+   private/venv/bin/python -m recomp private/p5r/exefs/main --out private/p5r/gen/main ...
+   private/venv/bin/python -m recomp private/p5r/exefs/sdk  --out private/p5r/gen/sdk ...
+   ```
+4. Translate Maxwell shaders to SPIR-V (`private/p5r/spirv/`):
+   ```bash
+   dotnet private/build/spirv_harness/bin/Release/net10.0/spirv_harness.dll ...
+   ```
+5. Configure and compile the native Linux x86_64 binary:
+   ```bash
+   cmake -S . -B private/p5r/build -G Ninja \
+     -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+     -DCMAKE_EXE_LINKER_FLAGS="-fuse-ld=lld" \
+     -DCMAKE_BUILD_TYPE=Release -DNX_GAME=p5r
+   ninja -C private/p5r/build -j4 p5r   # use -j8 for fast incremental host rebuilds
+   ```
+
+### 3. Running
+```bash
+# Open GTK4 Launcher (presets, graphics, mods, saves)
+tools/p5r-launcher.py
+
+# Open directly to the interactive Control Mapper
+tools/p5r-launcher.py --controls
+
+# Launch directly from CLI (reads private/p5r/config.ini)
+tools/p5r-linux.sh
+tools/p5r-linux.sh balanced      # 720p + 1080p HUD + FSR + 30 FPS
+tools/p5r-linux.sh performance   # Max FPS for iGPU (no crowd/bloom + dist cull)
+tools/p5r-linux.sh docked        # Native 1080p
+tools/p5r-linux.sh 60fps         # Adaptive 30-60 FPS
+tools/p5r-linux.sh ultrawide     # Hor+ Ultrawide
+
+# Inspect / sync upstream Android improvements
+tools/sync-upstream.sh
 ```
-(run it before starting the game). Never attach game files, keys, or screenshots of copyrighted content beyond what
-the report needs.
 
-## En español
+---
 
-> [!WARNING]
-> **Se ha detenido el mantenimiento de este port.** Este repositorio ya no recibe mantenimiento activo.
+## Credits & Acknowledgments
 
-Una app de Android que ejecuta **tu propia copia** de Persona 5 Royal (Switch, versión 1.0.0) de forma nativa en un
-móvil o tablet arm64. **No hace falta PC.** El APK no lleva nada del juego: lo lee de tu propio archivo.
+This Linux port stands on the shoulders of awesome open-source projects and contributors:
 
-- **Discord** (canales en español e inglés), para novedades, ayuda y pruebas: https://discord.gg/rMgRneBTCe
+- **Persona 5 Royal Android Port & P5R Engine Hooks**: **[Brandon04Gonzalez/p5r-android](https://github.com/Brandon04Gonzalez/p5r-android)** by **Brandon04Gonzalez** (MIT License) — original P5R port, P5R frame-pacing/culling/GLSLC hooks, NVN/Vulkan optimizations (`NX_CLEARS_V2`, `NX_EXP_NO_WB`, `NX_HUD_1080`, `NX_ASYNC_PIPELINES`), mobile FSR 1.0 present pass, and Android launcher design.
+- **Switch Static Recompilation Framework (`SwitchGamesRecomp`)**: **[BelmanteGu/SuperMarioWonderRecomp](https://github.com/BelmanteGu/SuperMarioWonderRecomp)** by **BelmanteGu (Projeto Belmante)** (MIT License) — AArch64-to-C++ static recompiler (`recomp/`), Horizon OS HLE kernel/services/FS/HID/audio/movie, NVN-to-Vulkan translation layer, in-place NSP/XCI/NCA importer (`nximport`), and Hor+ Ultrawide framework.
+- **Maxwell-to-SPIR-V Shader Translator**: **[Ryujinx / Ryubing](https://github.com/Ryubing/Ryujinx)** (`Ryujinx.Graphics.Shader`, `Spv.Generator`, `Ryujinx.Common`, MIT License) — offline translation of Nintendo Switch Maxwell GPU shaders to Vulkan SPIR-V.
+- **Third-Party Libraries & Toolchains**:
+  - **[SDL3](https://libsdl.org/)** (zlib License) — Linux Wayland/X11 windowing, Vulkan surface creation, gamepad hot-plug/rumble, and 48 kHz audio playback.
+  - **[libvpx](https://chromium.googlesource.com/webm/libvpx)** (BSD-3-Clause License) — Multi-threaded VP9 video decoding for Persona 5 Royal anime cutscenes on Linux.
+  - **[GTK4](https://gtk.org/) & [Libadwaita](https://gnome.pages.gitlab.gnome.org/libadwaita/)** via **PyGObject** (LGPL-2.1+) — Native Linux desktop launcher, interactive Control Mapper, LayeredFS Mod Manager, and Save Backup/Restore UI.
+  - **[Capstone](https://www.capstone-engine.org/)**, **[LZ4](https://github.com/lz4/lz4)**, **[Zstandard](https://github.com/facebook/zstd)**, **[fonttools](https://github.com/fonttools/fonttools)**, **[Khronos Vulkan Headers](https://github.com/KhronosGroup/Vulkan-Headers)**, and **[.NET Runtime](https://github.com/dotnet/runtime)** (MIT License).
+- **Linux x86_64 Port & Desktop Tooling**: **sanixmon** ([`sanixmon/p5r-linux`](https://github.com/sanixmon/p5r-linux)) — Linux x86_64 in-place build workflow (`p5r_prep_cli`), `libvpx` VP9 movie backend, Linux Vulkan present pass/FSR/iGPU/SSE4.2 CRC32 optimizations, SDL3 audio latency A/V sync, persistent `config.ini` with live reload, interactive Keyboard & Gamepad Control Mapper, GTK4 Launcher/Mod/Save Manager, and upstream sync helper (developed with AI coding assistance).
 
-1. Copia al móvil tu `.nsp` (o `.xci`) de Persona 5 Royal 1.0.0 (el juego base, sin la actualización) y tu `prod.keys`
-   (por ejemplo a Descargas).
-2. Instala **P5R** desde [Releases](../../releases).
-3. Ábrelo y permite el acceso a todos los archivos.
-4. **Archivo del juego → Elegir**: tu `.nsp`/`.xci`. **Claves → Elegir**: tu `prod.keys`. La app guarda las claves en
-   su almacenamiento privado; no se suben ni se incluyen en el APK.
-5. Pulsa **Preparar el juego** y deja la app abierta: comprueba el juego y traduce sus shaders (unos dos minutos, una
-   sola vez).
-6. Pulsa **Jugar**.
+---
 
-No borres ni muevas el archivo del juego: cada vez que juegas se lee de ahí. Puedes poner mods (estilo LayeredFS) en
-`Almacenamiento interno/Persona 5 Royal/mods/<Nombre>/romfs/...` (ver [docs/MODS.md](docs/MODS.md)). En **Icono → Elegir
-imagen** puedes crear un acceso directo con la imagen que quieras. No se proporcionan juegos ni claves.
+## License
 
-## Credits and license
-
-- Runtime: [SwitchGamesRecomp / Super Mario Bros. Wonder Recomp](https://github.com/BelmanteGu/SuperMarioWonderRecomp)
-  by BelmanteGu (Projeto Belmante), MIT.
-- Shader translation: Ryujinx's shader translator (Ryubing), MIT, built into the APK as a native library.
-- The native-execution idea is the one Switch emulators call NCE; this implementation is written for this runtime.
-- Like the upstream project, this port was written with a lot of AI assistance (Anthropic's Claude), directed and
-  tested by a human.
-
-MIT License, see [LICENSE](LICENSE).
+MIT License — see [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
